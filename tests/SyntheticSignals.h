@@ -54,7 +54,7 @@ inline std::vector<float> delaySinc(const std::vector<float>& in, double delaySa
         for (long k = -hw; k <= hw; ++k) {
             const long src = i - intPart + k;
             if (src < 0 || src >= n) continue;
-            const double x = (double)k - frac;   // sample src corresponds to time offset k - frac
+            const double x = (double)k + frac;   // in(i - D) sampled at src: distance = k + frac
             const double sinc = (std::fabs(x) < 1e-12) ? 1.0 : std::sin(kPi * x) / (kPi * x);
             const double w = 0.42 + 0.5 * std::cos(kPi * x / (hw + 1)) + 0.08 * std::cos(2.0 * kPi * x / (hw + 1));
             acc += in[(size_t)src] * sinc * w;
