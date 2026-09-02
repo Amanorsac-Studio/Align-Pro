@@ -99,11 +99,31 @@ void AlignProProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 
     lookaheadSamples_ = (int) std::lround(pLookaheadMs_->load() * 0.001 * sampleRate);
     setLatencySamples(lookaheadSamples_);
+#if JucePlugin_Enable_ARA
+    // ARA path: the renderer reads (position - delay) straight from the audio source, so even
+    // advanced tracks need no lookahead -> zero reported latency (ARCHITECTURE.md D5).
+    if (prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision()))
+        setLatencySamples(0);
+#endif
     SessionBus::get().setInstanceSampleRate(instanceId_, sampleRate);
     appliedVersion_ = -1;   // force re-application of the result at the new rate
 }
 
-void AlignProProcessor::releaseResources() {}
+void AlignProProcessor::releaseResources()
+{
+#if JucePlugin_Enable_ARA
+    releaseResourcesForARA();
+#endif
+}
+
+bool AlignProProcessor::isARAActive() const
+{
+#if JucePlugin_Enable_ARA
+    return isBoundToARA();
+#else
+    return false;
+#endif
+}
 
 void AlignProProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
@@ -112,6 +132,25 @@ void AlignProProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     const int n     = buffer.getNumSamples();
     if (n <= 0 || capture_.empty())
         return;
+
+#if JucePlugin_Enable_ARA
+    if (isBoundToARA())
+    {
+        // Hand the live user parameters to the renderer (same thread), then let it replace the
+        // buffer with the aligned region content. No capture: analysis reads the ARA source.
+        if (auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>())
+        {
+            AlignProPlaybackRenderer::LiveParams p;
+            p.bypass               = pBypass_->load() > 0.5f || pListenBefore_->load() > 0.5f;
+            p.delayOverrideSamples = (double) pDelayOverrideMs_->load() * 0.001 * sampleRate_;
+            p.polarityInvert       = pPolarityInvert_->load() > 0.5f;
+            p.amount               = pSpectralEnabled_->load() > 0.5f ? pAmount_->load() * 0.01f : 0.0f;
+            renderer->setLiveParams(p);
+        }
+        processBlockForARA(buffer, isRealtime(), getPlayHead());
+        return;
+    }
+#endif
 
     // ---- capture (mono mix) into the ring, lock-free ----------------------------------------
     {
@@ -173,8 +212,81 @@ void AlignProProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         buffer.clear(c, 0, n);
 }
 
+#if JucePlugin_Enable_ARA
+bool AlignProProcessor::snapshotARASource(std::vector<float>& out) const
+{
+    // Message thread (SessionBus::requestAlignAll runs the snapshot on the caller's thread).
+    // A private reader is created here so the RT reader in the renderer is never touched.
+    auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>();
+    if (renderer == nullptr)
+        return false;
+    auto* source = renderer->primaryAudioSource();
+    if (source == nullptr || ! source->isSampleAccessEnabled())
+        return false;
+
+    juce::ARAAudioSourceReader reader(source);
+    const juce::int64 start  = renderer->primaryRegionStartInSource();
+    const juce::int64 maxLen = (juce::int64) std::llround(SessionBus::kMaxCaptureSeconds * source->getSampleRate());
+    const juce::int64 length = std::min<juce::int64>(maxLen, std::max<juce::int64>(0, source->getSampleCount() - start));
+    if (length <= 0)
+        return false;
+
+    const int numCh = std::max(1, (int) source->getChannelCount());
+    juce::AudioBuffer<float> block(numCh, 65536);
+    out.assign((size_t) length, 0.0f);
+    const float scale = 1.0f / (float) numCh;
+    for (juce::int64 pos = 0; pos < length;)
+    {
+        const int chunk = (int) std::min<juce::int64>(block.getNumSamples(), length - pos);
+        if (! reader.read(block.getArrayOfWritePointers(), numCh, start + pos, chunk))
+            return false;
+        for (int c = 0; c < numCh; ++c)
+        {
+            const float* src = block.getReadPointer(c);
+            float* dst = out.data() + pos;
+            for (int i = 0; i < chunk; ++i)
+                dst[i] += src[i] * scale;
+        }
+        pos += chunk;
+    }
+    return true;
+}
+
+void AlignProProcessor::pushResultToARA(const alignpro::TrackAnalysis& t)
+{
+    auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>();
+    if (renderer == nullptr)
+        return;
+    AlignmentState s;
+    s.valid            = true;
+    s.delaySamples     = t.alignment.delaySamples;
+    s.polarityInverted = t.alignment.polarityInverted;
+    s.numSections      = std::min((int) t.correction.sections.size(), TrackProcessor::kMaxSections);
+    for (int i = 0; i < s.numSections; ++i)
+        s.sections[(size_t) i] = t.correction.sections[(size_t) i];
+
+    // Every region this instance renders comes from the same track: store the result on each of
+    // its audio sources (that is what gets archived with the ARA document).
+    for (auto* source : renderer->audioSources())
+    {
+        source->setAlignment(s);
+        for (auto* mod : source->getAudioModifications())
+            for (auto* region : mod->getPlaybackRegions())
+                region->notifyContentChanged(juce::ARAContentUpdateScopes::samplesAreAffected(), true);
+    }
+}
+#endif
+
 void AlignProProcessor::snapshotCapture(std::vector<float>& out) const
 {
+#if JucePlugin_Enable_ARA
+    if (isBoundToARA())
+    {
+        if (! snapshotARASource(out))
+            out.clear();
+        return;
+    }
+#endif
     // Called off the audio thread by the SessionBus. Copies oldest -> newest.
     const int size = (int) capture_.size();
     if (size == 0)
@@ -206,7 +318,7 @@ void AlignProProcessor::parameterChanged(const juce::String& parameterID, float 
         bus.setBypass(newValue > 0.5f);
     else if (parameterID == ParamIDs::listenBefore)
         bus.setListenBefore(newValue > 0.5f);
-    else if (parameterID == ParamIDs::lookaheadMs)
+    else if (parameterID == ParamIDs::lookaheadMs && ! isARAActive())
         setLatencySamples((int) std::lround(newValue * 0.001 * sampleRate_));
 }
 
@@ -242,6 +354,10 @@ void AlignProProcessor::pullOwnResult()
     resultDelaySamples_.store(t.alignment.delaySamples);
     resultPolarity_.store(t.alignment.polarityInverted);
     resultVersion_.fetch_add(1, std::memory_order_release);
+#if JucePlugin_Enable_ARA
+    if (isBoundToARA())
+        pushResultToARA(t);
+#endif
 }
 
 void AlignProProcessor::updateTrackProperties(const TrackProperties& properties)

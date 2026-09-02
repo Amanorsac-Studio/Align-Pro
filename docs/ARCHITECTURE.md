@@ -88,10 +88,85 @@ phase. Phase-only, so no magnitude change and no pre-ringing.**
 - Reference: earliest arrival by default, user-overridable. The other tracks are therefore
   *advanced* (negative delays); the plugin absorbs that with its reported lookahead latency.
 
-## D5. ARA2: deferred until the SDK is available (OPEN)
+## D5. ARA2: capture-free, zero-latency playback renderer (IMPLEMENTED, Agent E)
 
-`ALIGNPRO_ARA_SDK_DIR` is wired in CMake; when set, the plugin target adds `IS_ARA_EFFECT TRUE`
-and `plugin/Source/ara/` is compiled. Nothing else depends on it. With D1 locked, Agent E can start.
+Build: `cmake -S . -B build\ara -G Ninja -DCMAKE_BUILD_TYPE=Release -DALIGNPRO_ARA_SDK_DIR=C:/ARA_SDK`
+(ARA SDK 2.3.0, `Celemony/ARA_SDK` `main` with the `ARA_API` / `ARA_Library` submodules at
+`releases/2.3.0`). CMake adds `IS_ARA_EFFECT TRUE` to `juce_add_plugin` (JUCE derives
+`ARA_FACTORY_ID` = `<bundle id>.arafactory.<version>` and `ARA_DOCUMENT_ARCHIVE_ID` =
+`<bundle id>.aradocumentarchive.1`) and compiles `plugin/Source/ara/**`. Without the SDK nothing in
+`plugin/Source/ara/` is compiled and every `#if JucePlugin_Enable_ARA` block in `PluginProcessor`
+drops out, so the capture-based path (D1) is unchanged. The VST3 carries both the plain and the
+ARA entry points; hosts that do not speak ARA simply load the plain plugin.
+
+**Model** (`ara/AlignProDocumentController.h/.cpp`)
+- `AlignProDocumentController : juce::ARADocumentControllerSpecialisation`; the global
+  `createARAFactory()` lives in the .cpp.
+- `AlignProAudioSource : juce::ARAAudioSource` carries an `AlignmentState` {valid, delaySamples,
+  polarityInverted, up to 8 `AllpassSection`s}. Written on the message thread behind a `SpinLock`
+  plus a version counter; the renderer copies it with a try-lock.
+- Persistence: `doStoreObjectsToStream` / `doRestoreObjectsFromStream` write one record per audio
+  source (`'ALGN'`, format 1: persistentID, valid, delay, polarity, sections). A re-opened session
+  restores the alignment of every audio source without re-analysing. Default audio modifications
+  and playback regions are used (no custom subclasses needed).
+
+**Renderer** (`ara/AlignProPlaybackRenderer.h/.cpp`, `juce::ARAPlaybackRenderer`)
+- One `Slot` per assigned playback region: a private `juce::ARAAudioSourceReader`, two
+  `TrackProcessor` chains (delay line held at 0, polarity + all-pass reused as in the non-ARA path)
+  and the cached `AlignmentState`. Slots are (re)built on the message thread in `prepareToPlay`,
+  `didAdd/RemovePlaybackRegion` and (deferred through `AsyncUpdater`) when a source's content or
+  properties change, all under `slotLock_`; `processBlock` try-locks and outputs silence for the
+  block if a rebuild is in progress. No allocation or blocking lock on the audio thread.
+- Zero latency for negative delays: output sample `i` of a block starting at song position `p` is
+  source sample `p + i + (regionStartInSource - regionStartInSong) - delay`. The integer part of the
+  delay moves the read position (a negative delay reads *later* source samples), the fractional
+  part is a 3rd-order Lagrange interpolation over `n + 3` samples read around the block. Reads may
+  extend past the region's trimmed edges into the underlying source, so content shifts under
+  fixed region boundaries. Reported latency is 0 when bound to ARA; the lookahead parameter is
+  ignored in that mode. |delay| is clamped to 1 s.
+- Live parameters (bypass / listen-before, delay override, polarity invert, amount x spectral
+  enable) are pushed by `AlignProProcessor::processBlock` into the renderer right before
+  `processBlockForARA` (same thread, no atomics needed).
+
+**Processor** (`PluginProcessor`): additionally inherits `juce::AudioProcessorARAExtension`;
+`prepareToPlay` -> `prepareToPlayForARA` (then latency 0), `releaseResources` ->
+`releaseResourcesForARA`, `processBlock` -> `processBlockForARA` when `isBoundToARA()`.
+`pullOwnResult` still feeds the non-ARA atomics and, when bound, also writes the `AlignmentState`
+into every audio source of its regions and notifies the host (`samplesAreAffected`).
+
+**Analysis capture**: the SessionBus `SnapshotFn` of an ARA-bound instance reads the first
+playback region's audio source (mono mix of all channels, from the region start, up to
+`SessionBus::kMaxCaptureSeconds` = 30 s) with a *separate* `ARAAudioSourceReader` created on
+the message thread, so the RT reader is never touched. Requires the host to have granted sample
+access (all major hosts do outside of edits); otherwise the capture is empty and the track is
+skipped by the engine.
+
+**Testing in hosts** (the ARA instance must be inserted as an ARA effect, not a plain VST3)
+- Reaper (6.x+, ARA enabled by default): FX browser -> right-click AlignPro (VST3) -> "Add as ARA
+  plugin" (or Preferences > Plug-ins > ARA and use the "ARA" filter in the browser). Insert one
+  instance per drum track; Reaper immediately hands the track's items as playback regions.
+  Press "Align All" in any instance, then play: the tracks move without any PDC being added
+  (check View > Track routing / the "PDC" column shows 0).
+- Studio One (5+): drag the audio event, then Event > "Edit with AlignPro" (ARA plugins appear
+  under the Event menu / the Edit with sub-menu; enable in Options > Plug-ins > "Enable ARA
+  support"). Do this for every track, then Align All in one instance.
+- Cubase (10.0.30+) / Nuendo: select events -> Audio > Extensions > AlignPro (or the Extension
+  field in the Info Line). Cubase creates one ARA instance per event; the SessionBus groups all
+  of them in-process. Align All from one instance.
+- Logic / Pro Tools: AU / AAX ARA are not built on Windows; the same code path applies once the
+  macOS AU (`FORMATS AU`) or AAX (`ALIGNPRO_AAX_SDK_DIR`) are enabled.
+- Expected: report latency 0 (host PDC display), tracks that are *advanced* by the analysis play
+  early without a lookahead; saving and re-opening the project restores the alignment from the ARA
+  archive; toggling Bypass / Listen Before gives the raw region.
+
+**Known gaps**
+- No editor renderer / audition preview (the host's own preview is used), no ARA editor view.
+- No sample-rate conversion: a region whose source rate differs from the session rate renders
+  silence. Playback regions with time-stretch are not supported (the factory reports
+  `kARAPlaybackTransformationNoChanges`, so hosts will not ask for it).
+- Delay changes (new analysis, override slider) jump the read position without a crossfade.
+- Capture for analysis is the *first* region's source only; regions of the same track from other
+  sources still get the same alignment result.
 
 ## D6. Python prototypes (Agent F): replaced by C++ synthetic-signal tests for now
 

@@ -5,6 +5,9 @@
 #include "SessionBus.h"
 #include "TrackProcessor.h"
 #include <juce_audio_processors/juce_audio_processors.h>
+#if JucePlugin_Enable_ARA
+#include "ara/AlignProPlaybackRenderer.h"
+#endif
 #include <array>
 #include <atomic>
 #include <vector>
@@ -23,6 +26,9 @@ namespace ParamIDs {
 }
 
 class AlignProProcessor final : public juce::AudioProcessor,
+#if JucePlugin_Enable_ARA
+                                private juce::AudioProcessorARAExtension,
+#endif
                                 private juce::AudioProcessorValueTreeState::Listener,
                                 private SessionBus::Listener
 {
@@ -61,10 +67,17 @@ public:
 
     void updateTrackProperties(const TrackProperties& properties) override;
 
+#if JucePlugin_Enable_ARA
+    juce::AudioProcessorARAExtension* getARAClientExtensions() override { return this; }
+#endif
+
     // ---- plugin API used by the editor ---------------------------------------------------
     juce::AudioProcessorValueTreeState& apvts() { return apvts_; }
     int  instanceId() const { return instanceId_; }
     juce::String trackName() const { return trackName_; }
+    /// True when the host bound this instance to ARA: audio comes from the ARA audio source,
+    /// no latency is reported, and analysis reads the region content instead of the capture ring.
+    bool isARAActive() const;
 
     /// Starts an "Align All" on the SessionBus with this instance's engine settings.
     void alignAll();
@@ -89,6 +102,11 @@ private:
     void sessionSettingsChanged() override {}
     void pullOwnResult();
     void snapshotCapture(std::vector<float>& out) const;
+#if JucePlugin_Enable_ARA
+    /// Message thread: reads the first playback region's audio source (mono mix, <= 30 s).
+    bool snapshotARASource(std::vector<float>& out) const;
+    void pushResultToARA(const alignpro::TrackAnalysis& t);
+#endif
     void storeParamsToSlot(int slot);
     void loadParamsFromSlot(int slot);
     juce::ValueTree paramsToTree() const;

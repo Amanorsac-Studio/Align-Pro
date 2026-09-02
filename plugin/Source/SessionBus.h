@@ -25,6 +25,10 @@ class SessionBus : private juce::Thread {
 public:
     using SnapshotFn = std::function<void(std::vector<float>& out)>;
 
+    /// Longest capture an instance may hand to the analysis (the ARA path reads region content
+    /// up to this length; the live capture ring is AlignProProcessor::kCaptureSeconds).
+    static constexpr double kMaxCaptureSeconds = 30.0;
+
     struct Listener {
         virtual ~Listener() = default;
         /// The stored SessionAnalysis changed (new analysis or manual override). Message thread.
