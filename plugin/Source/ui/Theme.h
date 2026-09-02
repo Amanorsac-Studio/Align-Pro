@@ -1,0 +1,103 @@
+// Shared colours, fonts and drawing helpers for the AlignPro editor (docs/UI_BRIEF.md).
+// The editor is designed at a fixed 1536 x 1024 canvas and scaled with an AffineTransform,
+// so all sizes here are in design pixels.
+#pragma once
+#include <alignpro/Engine.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace alignpro_plugin {
+namespace theme {
+
+constexpr int kDesignWidth  = 1536;
+constexpr int kDesignHeight = 1024;
+
+inline const juce::Colour background  { 0xff0b1220 };
+inline const juce::Colour panel       { 0xff111a2b };
+inline const juce::Colour panelRaised { 0xff16213a };
+inline const juce::Colour border      { 0xff1e2a3d };
+inline const juce::Colour borderLight { 0xff2a3a52 };
+inline const juce::Colour accent      { 0xff3aa0ff };
+inline const juce::Colour accentDeep  { 0xff2f8be6 };
+inline const juce::Colour green       { 0xff4cd964 };
+inline const juce::Colour amber       { 0xfff0a63a };
+inline const juce::Colour red         { 0xffe5484d };
+inline const juce::Colour purple      { 0xffa06bff };
+inline const juce::Colour teal        { 0xff2ec4b6 };
+inline const juce::Colour textPrimary        { 0xffffffff };
+inline const juce::Colour textDim     { 0xff9aa7b8 };
+inline const juce::Colour textFaint   { 0xff5d6b80 };
+inline const juce::Colour waveBefore  { 0xff7c8798 };
+inline const juce::Colour grid        { 0xff1a2538 };
+
+/// Colour of group card left edges: 1 cyan, 2 purple, 3 teal, 4 amber, then repeat.
+juce::Colour groupColour(int groupIndex);
+/// Correlation colour: red (-1) -> amber (0.3) -> green (1).
+juce::Colour correlationColour(float value);
+
+juce::Font font(float height, bool bold = false);
+juce::Font labelFont();   ///< tiny small-caps style label (11 px bold, tracked)
+
+/// Panel frame: filled rounded rect with 1 px border.
+void drawPanel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill = panel, float corner = 8.0f);
+/// Panel title in small caps + "i" info circle. Returns the remaining content area.
+juce::Rectangle<int> drawPanelTitle(juce::Graphics& g, juce::Rectangle<int> panelBounds, const juce::String& title);
+void drawInfoCircle(juce::Graphics& g, juce::Rectangle<float> r);
+/// Circular target / crosshair icon.
+void drawTargetIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, float stroke = 1.6f);
+/// Three horizontal sliders icon.
+void drawSlidersIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+/// Small waveform glyph.
+void drawWaveGlyph(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+/// Polarity symbol (circle with a slash).
+void drawPolarityGlyph(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, float stroke = 1.6f);
+void drawChevron(juce::Graphics& g, juce::Rectangle<float> r, bool pointingDown, juce::Colour colour);
+void drawGearIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+void drawDiskIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+void drawFolderIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+void drawResetIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+void drawCheckCircle(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+void drawLinkIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+
+juce::String formatDelayMs(double ms, bool showPlus = true);
+
+/// Placeholder textPrimary drawn centred in an empty panel.
+void drawPlaceholder(juce::Graphics& g, juce::Rectangle<int> area,
+                     const juce::String& textPrimary = "Press ALIGN ALL to analyse");
+
+} // namespace theme
+
+/// Base class for framed panels with a title and info circle.
+class PanelComponent : public juce::Component {
+public:
+    explicit PanelComponent(juce::String title) : title_(std::move(title)) {}
+    void paint(juce::Graphics& g) override;
+    juce::Rectangle<int> contentArea() const;
+    const juce::String& title() const { return title_; }
+
+protected:
+    /// Override to draw inside the content area (called after the frame + title).
+    virtual void paintContent(juce::Graphics&, juce::Rectangle<int>) {}
+    /// Override to draw in the title row to the right of the title (legends etc.).
+    virtual void paintTitleExtras(juce::Graphics&, juce::Rectangle<int>) {}
+
+private:
+    juce::String title_;
+};
+
+/// Editor-side display model shared by every panel. Owned by the editor.
+struct UiState {
+    alignpro::SessionAnalysis analysis;
+    int  selectedTrackId  = -1;
+    int  selectedGroupIdx = -1;
+    bool manualMode       = false;
+    bool unitsSamples     = false;   ///< delay override box in samples instead of ms
+    int  thisInstanceId   = -1;
+
+    const alignpro::TrackAnalysis* track(int trackId) const;
+    const alignpro::TrackAnalysis* selectedTrack() const { return track(selectedTrackId); }
+    const alignpro::TrackGroup* group(int idx) const;
+    juce::String trackName(int trackId) const;
+    bool hasAnalysis() const { return ! analysis.tracks.empty(); }
+};
+
+} // namespace alignpro_plugin

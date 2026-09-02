@@ -1,0 +1,138 @@
+// AlignPro per-track AudioProcessor (ARCHITECTURE.md D1). One instance per track; audio is
+// rendered by TrackProcessor (one per channel, sharing one alignment). Analysis is coordinated
+// by the SessionBus. processBlock is allocation-free and lock-free.
+#pragma once
+#include "SessionBus.h"
+#include "TrackProcessor.h"
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
+#include <atomic>
+#include <vector>
+
+namespace alignpro_plugin {
+
+namespace ParamIDs {
+    inline constexpr const char* amount           = "amount";
+    inline constexpr const char* bypass           = "bypass";
+    inline constexpr const char* listenBefore     = "listenBefore";
+    inline constexpr const char* delayOverrideMs  = "delayOverrideMs";
+    inline constexpr const char* polarityInvert   = "polarityInvert";
+    inline constexpr const char* lookaheadMs      = "lookaheadMs";
+    inline constexpr const char* groupSensitivity = "groupSensitivity";
+    inline constexpr const char* spectralEnabled  = "spectralEnabled";
+}
+
+class AlignProProcessor final : public juce::AudioProcessor,
+                                private juce::AudioProcessorValueTreeState::Listener,
+                                private SessionBus::Listener
+{
+public:
+    static constexpr double kCaptureSeconds   = 10.0;
+    static constexpr double kMaxLookaheadMs   = 100.0;
+    static constexpr int    kNumPresetSlots   = 4;
+
+    AlignProProcessor();
+    ~AlignProProcessor() override;
+
+    // ---- AudioProcessor ------------------------------------------------------------------
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+
+    void getStateInformation(juce::MemoryBlock& destData) override;
+    void setStateInformation(const void* data, int sizeInBytes) override;
+
+    void updateTrackProperties(const TrackProperties& properties) override;
+
+    // ---- plugin API used by the editor ---------------------------------------------------
+    juce::AudioProcessorValueTreeState& apvts() { return apvts_; }
+    int  instanceId() const { return instanceId_; }
+    juce::String trackName() const { return trackName_; }
+
+    /// Starts an "Align All" on the SessionBus with this instance's engine settings.
+    void alignAll();
+    alignpro::EngineSettings engineSettings() const;
+
+    // Preset slots A/B/C/D + named presets
+    int  currentSlot() const { return currentSlot_; }
+    void selectSlot(int slot);                 ///< stores current params in the old slot, loads the new one
+    void copySlotToNext();                     ///< "A > B": copy current slot into the next slot
+    void resetToDefaults();
+    static juce::File presetDirectory();
+    juce::StringArray presetNames() const;     ///< names of the XML presets on disk
+    bool savePreset(const juce::String& name);
+    bool loadPreset(const juce::String& name);
+    juce::String currentPresetName() const { return presetName_; }
+    void setCurrentPresetName(const juce::String& n) { presetName_ = n; }
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    void parameterChanged(const juce::String& parameterID, float newValue) override;
+    void sessionAnalysisChanged() override;
+    void sessionSettingsChanged() override {}
+    void pullOwnResult();
+    void snapshotCapture(std::vector<float>& out) const;
+    void storeParamsToSlot(int slot);
+    void loadParamsFromSlot(int slot);
+    juce::ValueTree paramsToTree() const;
+    void treeToParams(const juce::ValueTree& t);
+
+    juce::AudioProcessorValueTreeState apvts_;
+    std::atomic<float>* pAmount_           = nullptr;
+    std::atomic<float>* pBypass_           = nullptr;
+    std::atomic<float>* pListenBefore_     = nullptr;
+    std::atomic<float>* pDelayOverrideMs_  = nullptr;
+    std::atomic<float>* pPolarityInvert_   = nullptr;
+    std::atomic<float>* pLookaheadMs_      = nullptr;
+    std::atomic<float>* pGroupSensitivity_ = nullptr;
+    std::atomic<float>* pSpectralEnabled_  = nullptr;
+
+    int          instanceId_ = -1;
+    juce::String trackName_;
+
+    // ---- alignment result pushed message thread -> audio thread ---------------------------
+    std::atomic<double> resultDelaySamples_ { 0.0 };
+    std::atomic<bool>   resultPolarity_ { false };
+    std::atomic<int>    resultVersion_ { 0 };
+    int                 appliedVersion_ = -1;
+    juce::SpinLock      sectionLock_;                       // tryEnter only on the audio thread
+    std::array<alignpro::AllpassSection, TrackProcessor::kMaxSections> sections_ {};
+    int                 numSections_ = 0;
+
+    // ---- audio thread state ------------------------------------------------------------
+    std::array<TrackProcessor, 2> channels_;
+    double sampleRate_ = 48000.0;
+    int    lookaheadSamples_ = 0;
+    std::atomic<int> pendingLatency_ { -1 };
+
+    // ---- capture ring (written lock-free from processBlock) ------------------------------
+    std::vector<float>  capture_;
+    std::atomic<int>    captureWritePos_ { 0 };
+    std::atomic<bool>   captureFilled_ { false };
+
+    // ---- presets --------------------------------------------------------------------------
+    int currentSlot_ = 0;
+    std::array<juce::ValueTree, kNumPresetSlots> slots_;
+    juce::String presetName_ { "Default" };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlignProProcessor)
+};
+
+} // namespace alignpro_plugin
