@@ -50,6 +50,30 @@ OFFLINE / TESTING WITH FILES (aligncli)
 UNINSTALL
   Run C:\Program Files\AlignPro\uninstall.cmd as administrator.
 
+ARA2 (capture-free, zero latency) IN ARA HOSTS
+  The same AlignPro.vst3 also registers as an ARA2 plug-in. When a host loads it as
+  ARA, the plug-in reads each track's audio directly from the session: no
+  "listening" pass is needed, and advancing a track adds NO latency at all.
+  Insert it as an ARA plug-in on every mic track, press ALIGN ALL once, play.
+
+  Studio One 5/6/7:
+    - Insert AlignPro on the track. Studio One shows an "ARA" badge on the
+      insert when it bound the plug-in (Options > Advanced > Services must have
+      ARA enabled, which is the default). Then select the events on the tracks
+      and press ALIGN ALL in any instance. With ARA, results are also saved in
+      the song and restored on reopen.
+    - If the badge is missing, remove the insert and re-add it after the events
+      exist on the track; Studio One binds ARA at insert time.
+  Reaper 6/7:
+    - FX browser > right-click AlignPro (VST3) > "Add as ARA plug-in".
+  Cubase / Nuendo 11+:
+    - Select the events > Audio > Extensions > AlignPro (or set the ARA extension
+      on the track in the Inspector).
+  Pro Tools:
+    - Needs the AAX build (not included in this package yet).
+  Logic:
+    - Needs the AU build (macOS, not included in this package yet).
+
 NOTES
-  - This is a development build (unsigned). SmartScreen may warn on first run.
-  - ARA2 (capture-free, zero-latency in ARA hosts) is in progress.
+  - This is a development build (unsigned). SmartScreen may warn, and the very
+    first launch of the Standalone can take 30-60 s while Windows scans it.
