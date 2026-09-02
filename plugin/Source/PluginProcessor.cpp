@@ -61,7 +61,7 @@ AlignProProcessor::AlignProProcessor()
         s = paramsToTree();
 
     instanceId_ = SessionBus::get().registerInstance([this](std::vector<float>& out) { snapshotCapture(out); }, sampleRate_);
-    trackName_  = "Track " + juce::String(instanceId_);
+    trackName_  = juce::String(SessionBus::get().instanceName(instanceId_));   // "Track N" until a host/user name arrives
     SessionBus::get().addListener(this);
 }
 
@@ -362,11 +362,34 @@ void AlignProProcessor::pullOwnResult()
 
 void AlignProProcessor::updateTrackProperties(const TrackProperties& properties)
 {
-    if (properties.name.has_value() && properties.name->isNotEmpty())
+    // Host-provided name (VST3 IInfoListener: Cubase / Nuendo / Reaper; AU / AAX equivalents).
+    // Only applied while the user has not typed a name of their own.
+    if (properties.name.has_value() && properties.name->isNotEmpty() && ! userNamed_)
     {
         trackName_ = *properties.name;
-        SessionBus::get().setInstanceName(instanceId_, trackName_.toStdString());
+        SessionBus::get().setInstanceName(instanceId_, trackName_.toStdString(), false);
     }
+}
+
+void AlignProProcessor::setUserTrackName(const juce::String& name)
+{
+    const auto trimmed = name.trim();
+    if (trimmed.isEmpty())
+        return;
+    trackName_ = trimmed;
+    userNamed_ = true;
+    SessionBus::get().setInstanceName(instanceId_, trimmed.toStdString(), true);
+}
+
+void AlignProProcessor::sessionSettingsChanged()
+{
+    // Another instance's editor may have renamed this track: keep the local mirror in step so
+    // getStateInformation persists what the user sees.
+    auto& bus = SessionBus::get();
+    const auto name = juce::String(bus.instanceName(instanceId_));
+    if (name.isNotEmpty())
+        trackName_ = name;
+    userNamed_ = userNamed_ || bus.isUserNamed(instanceId_);
 }
 
 // ---- state ---------------------------------------------------------------------------------------
@@ -474,6 +497,8 @@ void AlignProProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     juce::ValueTree state(kStateType);
     state.setProperty("presetName", presetName_, nullptr);
+    state.setProperty("trackName", trackName_, nullptr);
+    state.setProperty("userNamed", userNamed_, nullptr);
     state.addChild(apvts_.copyState(), -1, nullptr);
 
     juce::ValueTree align(kAlignType);
@@ -516,6 +541,12 @@ void AlignProProcessor::setStateInformation(const void* data, int sizeInBytes)
         return;
 
     presetName_ = state.getProperty("presetName", "Default").toString();
+    if ((bool) state.getProperty("userNamed", false))
+    {
+        const auto saved = state.getProperty("trackName", "").toString().trim();
+        if (saved.isNotEmpty())
+            setUserTrackName(saved);   // restored user name wins over whatever the host sends later
+    }
     if (auto params = state.getChildWithName(kParamsType); params.isValid())
         apvts_.replaceState(params);
 

@@ -4,7 +4,7 @@
 
 namespace alignpro_plugin {
 
-class AmountGauge final : public juce::Component {
+class AmountGauge final : public juce::Component, public juce::SettableTooltipClient {
 public:
     explicit AmountGauge(juce::RangedAudioParameter& param);
     void paint(juce::Graphics&) override;

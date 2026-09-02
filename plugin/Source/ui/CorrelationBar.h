@@ -7,7 +7,12 @@ namespace alignpro_plugin {
 
 class CorrelationBar final : public PanelComponent {
 public:
-    explicit CorrelationBar(const UiState& state) : PanelComponent("Correlation"), state_(state) {}
+    explicit CorrelationBar(const UiState& state)
+        : PanelComponent("Correlation",
+                         "CORRELATION\nZero-lag correlation between the selected mic and its group reference, before and "
+                         "after alignment: +1 = identical (adds up perfectly), 0 = unrelated, -1 = polarity inverted "
+                         "(cancels). With no track selected the session average is shown."),
+          state_(state) {}
 private:
     void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
     const UiState& state_;

@@ -36,6 +36,8 @@ juce::Colour correlationColour(float value);
 
 juce::Font font(float height, bool bold = false);
 juce::Font labelFont();   ///< tiny small-caps style label (11 px bold, tracked)
+/// Width of a string in the given font, in pixels.
+int textWidth(const juce::Font& f, const juce::String& s);
 
 /// Panel frame: filled rounded rect with 1 px border.
 void drawPanel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill = panel, float corner = 8.0f);
@@ -57,6 +59,8 @@ void drawFolderIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour co
 void drawResetIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 void drawCheckCircle(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 void drawLinkIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+/// Small pencil (edit) icon.
+void drawPencilIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 
 juce::String formatDelayMs(double ms, bool showPlus = true);
 
@@ -64,29 +68,42 @@ juce::String formatDelayMs(double ms, bool showPlus = true);
 void drawPlaceholder(juce::Graphics& g, juce::Rectangle<int> area,
                      const juce::String& textPrimary = "Press ALIGN ALL to analyse");
 
+/// Text shown wherever nothing has been analysed yet.
+inline const char* const kNotAnalysedHint = "Insert AlignPro on every mic of the source, play 10 s, then ALIGN ALL";
+
 } // namespace theme
 
-/// Base class for framed panels with a title and info circle.
-class PanelComponent : public juce::Component {
+/// Base class for framed panels with a title and info circle. Hovering the "i" circle (or the
+/// title next to it) shows `info` as a tooltip.
+class PanelComponent : public juce::Component, public juce::TooltipClient {
 public:
-    explicit PanelComponent(juce::String title) : title_(std::move(title)) {}
+    explicit PanelComponent(juce::String title, juce::String info = {})
+        : title_(std::move(title)), info_(std::move(info)) {}
     void paint(juce::Graphics& g) override;
     juce::Rectangle<int> contentArea() const;
     const juce::String& title() const { return title_; }
+    void setInfo(juce::String info) { info_ = std::move(info); }
+    juce::String getTooltip() override;
 
 protected:
     /// Override to draw inside the content area (called after the frame + title).
     virtual void paintContent(juce::Graphics&, juce::Rectangle<int>) {}
     /// Override to draw in the title row to the right of the title (legends etc.).
     virtual void paintTitleExtras(juce::Graphics&, juce::Rectangle<int>) {}
+    /// Area of the title text + info circle (local coordinates).
+    juce::Rectangle<int> titleHitArea() const;
 
 private:
-    juce::String title_;
+    juce::String title_, info_;
 };
 
 /// Editor-side display model shared by every panel. Owned by the editor.
 struct UiState {
+    struct Instance { int id = -1; juce::String name; };
+
     alignpro::SessionAnalysis analysis;
+    std::vector<bool> manualReference;   ///< per group: the user chose the reference
+    std::vector<Instance> instances;     ///< every registered plugin instance (analysed or not)
     int  selectedTrackId  = -1;
     int  selectedGroupIdx = -1;
     bool manualMode       = false;
@@ -96,8 +113,14 @@ struct UiState {
     const alignpro::TrackAnalysis* track(int trackId) const;
     const alignpro::TrackAnalysis* selectedTrack() const { return track(selectedTrackId); }
     const alignpro::TrackGroup* group(int idx) const;
+    /// Name from the analysis, else from the instance registry, else "Track <id>".
     juce::String trackName(int trackId) const;
     bool hasAnalysis() const { return ! analysis.tracks.empty(); }
+    bool isManualReference(int groupIdx) const;
+    /// Registered instances that belong to no group (registration order).
+    std::vector<int> ungroupedIds() const;
+    /// Display name of a group ("KICK" or "GROUP 2").
+    juce::String groupName(int groupIdx) const;
 };
 
 } // namespace alignpro_plugin

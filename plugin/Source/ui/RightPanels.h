@@ -15,6 +15,7 @@ public:
     void paint(juce::Graphics&) override;
     void setRightSelected(bool right, juce::NotificationType notify = juce::dontSendNotification);
     bool isRightSelected() const { return right_.getToggleState(); }
+    void setTooltips(const juce::String& left, const juce::String& right);
     std::function<void(bool rightSelected)> onChange;
 private:
     juce::TextButton left_, right_;
@@ -55,9 +56,11 @@ public:
     void refresh();
     std::function<void(int groupIdx, int trackId)> onReferenceChosen;
 private:
+    void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
     const UiState& state_;
     juce::ComboBox combo_;
     std::vector<int> ids_;
+    juce::String caption_;
 };
 
 class PolarityPanel final : public PanelComponent {

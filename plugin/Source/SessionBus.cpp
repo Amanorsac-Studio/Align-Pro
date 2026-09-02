@@ -35,30 +35,121 @@ int SessionBus::registerInstance(SnapshotFn snapshot, double sampleRate)
 
 void SessionBus::unregisterInstance(int id)
 {
+    bool lastOne = false;
     {
         std::lock_guard<std::mutex> lock(registryMutex_);
         instances_.erase(std::remove_if(instances_.begin(), instances_.end(),
                                         [id](const Instance& i) { return i.info.id == id; }),
                          instances_.end());
+        lastOne = instances_.empty();
+    }
+
+    // Drop the track from the kept captures so a manual regrouping cannot resurrect it.
+    {
+        std::lock_guard<std::mutex> lock(lastJobMutex_);
+        if (lastOne)
+            lastJob_.reset();
+        else if (lastJob_ != nullptr)
+        {
+            auto copy = std::make_shared<Job>();
+            copy->settings = lastJob_->settings;
+            for (size_t i = 0; i < lastJob_->captures.size(); ++i)
+            {
+                if (lastJob_->captures[i].trackId == id)
+                    continue;
+                copy->buffers.push_back(lastJob_->buffers[i]);
+                copy->captures.push_back(lastJob_->captures[i]);
+            }
+            for (size_t i = 0; i < copy->captures.size(); ++i)
+            {
+                copy->captures[i].samples    = copy->buffers[i].data();
+                copy->captures[i].numSamples = copy->buffers[i].size();
+            }
+            lastJob_ = copy;
+        }
+    }
+
+    if (lastOne)
+    {
+        {
+            std::lock_guard<std::mutex> lock(analysisMutex_);
+            status_ = {};
+        }
+        std::vector<bool> none;
+        publish({}, false, &none);
+    }
+    else
+    {
+        alignpro::SessionAnalysis a;
+        std::vector<bool> flags;
+        bool present = false;
+        {
+            std::lock_guard<std::mutex> lock(analysisMutex_);
+            a = analysis_;
+            flags = manualReference_;
+            for (auto& t : a.tracks)
+                present = present || t.trackId == id;
+            for (auto& g : a.groups)
+                present = present || std::find(g.trackIds.begin(), g.trackIds.end(), id) != g.trackIds.end();
+        }
+        if (present)
+        {
+            eraseTrack(a, flags, id);
+            publish(std::move(a), false, &flags);
+        }
     }
     notifySettingsChanged();
 }
 
-void SessionBus::setInstanceName(int id, const std::string& name)
+void SessionBus::setInstanceName(int id, const std::string& name, bool byUser)
 {
+    if (name.empty())
+        return;
     {
         std::lock_guard<std::mutex> lock(registryMutex_);
         for (auto& i : instances_)
             if (i.info.id == id)
+            {
+                if (i.info.userNamed && ! byUser)
+                    return;   // the user's name wins over a later host-provided one
                 i.info.name = name;
+                i.info.userNamed = i.info.userNamed || byUser;
+            }
     }
     {
         std::lock_guard<std::mutex> lock(analysisMutex_);
         for (auto& t : analysis_.tracks)
             if (t.trackId == id)
                 t.name = name;
+        ++version_;
     }
+    {
+        std::lock_guard<std::mutex> lock(lastJobMutex_);
+        if (lastJob_ != nullptr)
+            for (auto& c : lastJob_->captures)
+                if (c.trackId == id)
+                    c.name = name;
+    }
+    notifyAnalysisChanged();
     notifySettingsChanged();
+}
+
+std::string SessionBus::instanceName(int id) const
+{
+    std::lock_guard<std::mutex> lock(registryMutex_);
+    for (auto& i : instances_)
+        if (i.info.id == id)
+            return i.info.name;
+    return {};
+}
+
+bool SessionBus::isUserNamed(int id) const
+{
+    std::lock_guard<std::mutex> lock(registryMutex_);
+    for (auto& i : instances_)
+        if (i.info.id == id)
+            return i.info.userNamed;
+    return false;
 }
 
 void SessionBus::setInstanceSampleRate(int id, double sampleRate)
@@ -113,7 +204,9 @@ bool SessionBus::requestAlignAll(const alignpro::EngineSettings& settings)
 
     {
         std::lock_guard<std::mutex> lock(analysisMutex_);
-        status_ = "Analysing " + juce::String((int) job->captures.size()) + " track(s)...";
+        const int n = (int) job->captures.size();
+        status_ = "Analysing " + juce::String(n) + (n == 1 ? " track" : " tracks")
+                + " - grouping, time alignment, phase match...";
     }
     job_ = std::move(job);
     notifySettingsChanged();
@@ -129,9 +222,10 @@ void SessionBus::run()
         analysing_.store(false);
         return;
     }
+    const bool fresh = job_->groups.empty();
     alignpro::AlignmentEngine engine(job_->settings);
-    alignpro::SessionAnalysis result = job_->groups.empty() ? engine.analyze(job_->captures)
-                                                            : engine.analyzeWithGroups(job_->captures, job_->groups);
+    alignpro::SessionAnalysis result = fresh ? engine.analyze(job_->captures)
+                                             : engine.analyzeWithGroups(job_->captures, job_->groups);
     {
         std::lock_guard<std::mutex> lock(lastJobMutex_);
         lastJob_ = std::shared_ptr<Job>(std::move(job_));
@@ -142,20 +236,44 @@ void SessionBus::run()
         analysing_.store(false);
         return;
     }
-    publish(std::move(result), true);
+    if (fresh)
+    {
+        // A fresh ALIGN ALL re-picks every reference (earliest arrival): no manual overrides left.
+        std::vector<bool> none;
+        publish(std::move(result), true, &none);
+    }
+    else
+        publish(std::move(result), true);
     analysing_.store(false);
     notifySettingsChanged();
 }
 
+bool SessionBus::canReanalyse(const std::vector<alignpro::TrackGroup>& groups) const
+{
+    std::lock_guard<std::mutex> lock(lastJobMutex_);
+    if (lastJob_ == nullptr || lastJob_->captures.empty())
+        return false;
+    for (auto& g : groups)
+        for (int id : g.trackIds)
+        {
+            bool found = false;
+            for (auto& c : lastJob_->captures)
+                found = found || c.trackId == id;
+            if (! found)
+                return false;
+        }
+    return true;
+}
+
 bool SessionBus::reanalyseWithGroups(const std::vector<alignpro::TrackGroup>& groups)
 {
+    if (! canReanalyse(groups))
+        return false;
     std::shared_ptr<Job> last;
     {
         std::lock_guard<std::mutex> lock(lastJobMutex_);
         last = lastJob_;
     }
-    if (last == nullptr || last->captures.empty())
-        return false;
     if (analysing_.exchange(true))
         return false;
 
@@ -217,17 +335,69 @@ void SessionBus::recomputeDerived(alignpro::SessionAnalysis& a) const
     a.requiredLookaheadSamples = maxNeg;
 }
 
-void SessionBus::publish(alignpro::SessionAnalysis analysis, bool fromAnalysis)
+void SessionBus::eraseTrack(alignpro::SessionAnalysis& a, std::vector<bool>& flags, int trackId)
+{
+    // matrices: drop row + column of the track
+    const size_t N = a.tracks.size();
+    size_t idx = N;
+    for (size_t i = 0; i < N; ++i)
+        if (a.tracks[i].trackId == trackId)
+            idx = i;
+    if (idx < N)
+    {
+        auto shrink = [N, idx](std::vector<float>& m)
+        {
+            if (m.size() != N * N)
+            {
+                m.clear();
+                return;
+            }
+            std::vector<float> out;
+            out.reserve((N - 1) * (N - 1));
+            for (size_t i = 0; i < N; ++i)
+                for (size_t j = 0; j < N; ++j)
+                    if (i != idx && j != idx)
+                        out.push_back(m[i * N + j]);
+            m = std::move(out);
+        };
+        shrink(a.relationMatrix);
+        shrink(a.correlationBefore);
+        shrink(a.correlationAfter);
+        a.tracks.erase(a.tracks.begin() + (long) idx);
+    }
+
+    std::vector<alignpro::TrackGroup> groups;
+    std::vector<bool> newFlags;
+    for (size_t gi = 0; gi < a.groups.size(); ++gi)
+    {
+        auto g = a.groups[gi];
+        g.trackIds.erase(std::remove(g.trackIds.begin(), g.trackIds.end(), trackId), g.trackIds.end());
+        if (g.trackIds.empty())
+            continue;
+        const bool refRemoved = g.referenceTrackId == trackId;
+        if (refRemoved)
+            g.referenceTrackId = g.trackIds.front();
+        groups.push_back(g);
+        newFlags.push_back(gi < flags.size() && flags[gi] && ! refRemoved);
+    }
+    a.groups = std::move(groups);
+    flags = std::move(newFlags);
+}
+
+void SessionBus::publish(alignpro::SessionAnalysis analysis, bool fromAnalysis, const std::vector<bool>* flags)
 {
     recomputeDerived(analysis);
     {
         std::lock_guard<std::mutex> lock(analysisMutex_);
         analysis_ = std::move(analysis);
+        if (flags != nullptr)
+            manualReference_ = *flags;
+        manualReference_.resize(analysis_.groups.size(), false);
         if (fromAnalysis)
         {
             const int groups = (int) analysis_.groups.size();
-            status_ = analysis_.tracks.empty() ? juce::String("No captures yet - play audio, then ALIGN ALL")
-                    : groups == 0             ? juce::String("Analysis complete / no groups found")
+            status_ = analysis_.tracks.empty() ? juce::String("No captures yet / Play 10 s of audio through every instance, then ALIGN ALL")
+                    : groups == 0             ? juce::String("Analysis complete / No related mics found - group tracks by hand")
                                               : juce::String("Alignment complete / All groups aligned");
         }
         ++version_;
@@ -251,6 +421,12 @@ alignpro::SessionAnalysis SessionBus::getAnalysis() const
     return analysis_;
 }
 
+std::vector<bool> SessionBus::manualReferenceFlags() const
+{
+    std::lock_guard<std::mutex> lock(analysisMutex_);
+    return manualReference_;
+}
+
 bool SessionBus::getTrackAnalysis(int trackId, alignpro::TrackAnalysis& out) const
 {
     std::lock_guard<std::mutex> lock(analysisMutex_);
@@ -269,7 +445,8 @@ void SessionBus::setAnalysis(alignpro::SessionAnalysis analysis)
         std::lock_guard<std::mutex> lock(analysisMutex_);
         status_ = "Alignment complete / All groups aligned";
     }
-    publish(std::move(analysis), false);
+    std::vector<bool> none;
+    publish(std::move(analysis), false, &none);
 }
 
 void SessionBus::clearAnalysis()
@@ -278,7 +455,18 @@ void SessionBus::clearAnalysis()
         std::lock_guard<std::mutex> lock(analysisMutex_);
         status_ = {};
     }
-    publish({}, false);
+    std::vector<bool> none;
+    publish({}, false, &none);
+}
+
+void SessionBus::resetSession()
+{
+    {
+        std::lock_guard<std::mutex> lock(lastJobMutex_);
+        lastJob_.reset();
+    }
+    clearAnalysis();
+    notifySettingsChanged();
 }
 
 juce::String SessionBus::statusText() const
@@ -292,12 +480,15 @@ juce::String SessionBus::statusText() const
 void SessionBus::setReference(int groupIdx, int trackId)
 {
     auto a = getAnalysis();
+    auto flags = manualReferenceFlags();
     if (groupIdx < 0 || groupIdx >= (int) a.groups.size())
         return;
     auto& g = a.groups[(size_t) groupIdx];
     if (std::find(g.trackIds.begin(), g.trackIds.end(), trackId) == g.trackIds.end())
         return;
     g.referenceTrackId = trackId;
+    flags.resize(a.groups.size(), false);
+    flags[(size_t) groupIdx] = true;
 
     // Re-base delays so the new reference sits at 0 and the others keep their relative offset.
     double refDelay = 0.0;
@@ -319,13 +510,14 @@ void SessionBus::setReference(int groupIdx, int trackId)
             }
     // Publish the re-based estimate immediately, then refine with a real re-analysis.
     const auto groups = a.groups;
-    publish(std::move(a), false);
+    publish(std::move(a), false, &flags);
     reanalyseWithGroups(groups);
 }
 
 void SessionBus::moveTrackToGroup(int trackId, int groupIdx)
 {
     auto a = getAnalysis();
+    auto flags = manualReferenceFlags();
     if (groupIdx < 0 || groupIdx >= (int) a.groups.size())
         return;
     for (auto& g : a.groups)
@@ -339,7 +531,21 @@ void SessionBus::moveTrackToGroup(int trackId, int groupIdx)
         if (std::find(g.trackIds.begin(), g.trackIds.end(), g.referenceTrackId) == g.trackIds.end())
             g.referenceTrackId = g.trackIds.empty() ? -1 : g.trackIds.front();
     const auto groups = a.groups;
-    publish(std::move(a), false);
+    publish(std::move(a), false, &flags);
+    reanalyseWithGroups(groups);
+}
+
+void SessionBus::removeTrackFromGroups(int trackId)
+{
+    auto a = getAnalysis();
+    auto flags = manualReferenceFlags();
+    for (auto& g : a.groups)
+        g.trackIds.erase(std::remove(g.trackIds.begin(), g.trackIds.end(), trackId), g.trackIds.end());
+    for (auto& g : a.groups)
+        if (std::find(g.trackIds.begin(), g.trackIds.end(), g.referenceTrackId) == g.trackIds.end())
+            g.referenceTrackId = g.trackIds.empty() ? -1 : g.trackIds.front();
+    const auto groups = a.groups;
+    publish(std::move(a), false, &flags);
     reanalyseWithGroups(groups);
 }
 
@@ -352,6 +558,29 @@ int SessionBus::addGroup()
     const int idx = (int) a.groups.size() - 1;
     publish(std::move(a), false);
     return idx;
+}
+
+void SessionBus::removeGroup(int groupIdx)
+{
+    auto a = getAnalysis();
+    auto flags = manualReferenceFlags();
+    if (groupIdx < 0 || groupIdx >= (int) a.groups.size())
+        return;
+    a.groups.erase(a.groups.begin() + groupIdx);
+    flags.resize(a.groups.size() + 1, false);
+    flags.erase(flags.begin() + groupIdx);
+    const auto groups = a.groups;
+    publish(std::move(a), false, &flags);
+    reanalyseWithGroups(groups);
+}
+
+void SessionBus::renameGroup(int groupIdx, const std::string& name)
+{
+    auto a = getAnalysis();
+    if (groupIdx < 0 || groupIdx >= (int) a.groups.size() || name.empty())
+        return;
+    a.groups[(size_t) groupIdx].name = name;
+    publish(std::move(a), false);
 }
 
 void SessionBus::setDelayOverride(int trackId, double ms)

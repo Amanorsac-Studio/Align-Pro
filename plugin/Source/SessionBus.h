@@ -6,6 +6,11 @@
 // thread and publishes the SessionAnalysis behind a mutex + version counter. Listeners are
 // notified on the message thread. Manual overrides edit the stored analysis and re-notify.
 //
+// Track names: the bus is the source of truth. A name typed by the user (setInstanceName with
+// byUser = true) wins over any later host-provided name; the owning processor persists it.
+// Stale tracks: when an instance unregisters it is dropped from the analysis and every group,
+// empty groups are deleted and the whole analysis is cleared when the last instance leaves.
+//
 // Never touched from the audio thread: each PluginProcessor picks up its own result on the
 // message thread and pushes POD values to its audio thread through atomics.
 #pragma once
@@ -40,6 +45,7 @@ public:
     struct InstanceInfo {
         int         id = -1;
         std::string name;
+        bool        userNamed = false;   ///< the user typed this name; host names no longer replace it
         double      sampleRate = 48000.0;
     };
 
@@ -48,7 +54,11 @@ public:
     // ---- instance registry (message thread / constructor) -----------------------------------
     int  registerInstance(SnapshotFn snapshot, double sampleRate);
     void unregisterInstance(int id);
-    void setInstanceName(int id, const std::string& name);
+    /// byUser = true: rename typed in the UI (sticky). byUser = false: host-provided name,
+    /// ignored when the user already named the track.
+    void setInstanceName(int id, const std::string& name, bool byUser);
+    std::string instanceName(int id) const;
+    bool isUserNamed(int id) const;
     void setInstanceSampleRate(int id, double sampleRate);
     std::vector<InstanceInfo> instances() const;
 
@@ -65,11 +75,19 @@ public:
     /// Replace the whole analysis (demo data, state restore). Notifies.
     void setAnalysis(alignpro::SessionAnalysis analysis);
     void clearAnalysis();
+    /// Clears the analysis, every group, the manual-reference flags and the kept captures.
+    void resetSession();
 
     // ---- manual overrides ------------------------------------------------------------------
     void setReference(int groupIdx, int trackId);
+    /// True when the user chose the reference of this group (setReference); cleared by a fresh
+    /// ALIGN ALL. One flag per group, in SessionAnalysis::groups order.
+    std::vector<bool> manualReferenceFlags() const;
     void moveTrackToGroup(int trackId, int groupIdx);
+    void removeTrackFromGroups(int trackId);
     int  addGroup();
+    void removeGroup(int groupIdx);
+    void renameGroup(int groupIdx, const std::string& name);
     void setDelayOverride(int trackId, double ms);
     void setPolarityOverride(int trackId, bool inverted);
 
@@ -91,10 +109,17 @@ private:
     SessionBus();
     ~SessionBus() override;
     void run() override;
-    void publish(alignpro::SessionAnalysis analysis, bool fromAnalysis);
+    /// Stores `analysis` (+ the manual-reference flags when given, else the stored ones are kept
+    /// and resized to the new group count) and notifies.
+    void publish(alignpro::SessionAnalysis analysis, bool fromAnalysis, const std::vector<bool>* flags = nullptr);
     void notifyAnalysisChanged();
     void notifySettingsChanged();
     void recomputeDerived(alignpro::SessionAnalysis& a) const;
+    /// Removes a track from `a` (tracks, groups, matrices), deletes groups left empty and keeps
+    /// `flags` (one per group) in step.
+    static void eraseTrack(alignpro::SessionAnalysis& a, std::vector<bool>& flags, int trackId);
+    /// True when every track of every group has a capture in the last job.
+    bool canReanalyse(const std::vector<alignpro::TrackGroup>& groups) const;
 
     struct Instance {
         InstanceInfo info;
@@ -107,6 +132,7 @@ private:
 
     mutable std::mutex        analysisMutex_;
     alignpro::SessionAnalysis analysis_;
+    std::vector<bool>         manualReference_;   ///< guarded by analysisMutex_, groups order
     std::atomic<int>          version_ { 0 };
     std::atomic<bool>         analysing_ { false };
     juce::String              status_;
@@ -123,7 +149,7 @@ private:
     /// Captures + settings of the last completed analysis, kept so manual regrouping can be
     /// re-analysed without a new capture pass.
     std::shared_ptr<Job> lastJob_;
-    std::mutex           lastJobMutex_;
+    mutable std::mutex   lastJobMutex_;
 
     /// Re-run the engine on the last captures with the given groups (background thread).
     /// Returns false if no captures exist or an analysis is already running.

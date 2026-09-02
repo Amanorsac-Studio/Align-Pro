@@ -46,8 +46,8 @@ void IconButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
         case Icon::Reset:        drawResetIcon(g, iconArea, colour); break;
         case Icon::Target:       drawTargetIcon(g, iconArea, colour); break;
         case Icon::Sliders:      drawSlidersIcon(g, iconArea.reduced(1.0f), colour); break;
-        case Icon::ChevronLeft:  drawChevron(g, iconArea, false, colour); break;
-        case Icon::ChevronRight:
+        case Icon::ChevronRight: drawChevron(g, iconArea, false, colour); break;   // drawChevron(false) points right
+        case Icon::ChevronLeft:
         {
             g.addTransform(juce::AffineTransform::rotation(juce::MathConstants<float>::pi, iconArea.getCentreX(), iconArea.getCentreY()));
             drawChevron(g, iconArea, false, colour);
@@ -66,29 +66,70 @@ void IconButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
     }
 }
 
+// ---- ThisTrackLabel --------------------------------------------------------------------------
+
+void ThisTrackLabel::setTrackName(const juce::String& name, bool userNamed)
+{
+    name_ = name;
+    userNamed_ = userNamed;
+    setTooltip("This plugin instance sits on the track \"" + name + "\". Click to rename it (the name is saved with the session"
+               + (userNamed ? ", your name wins over the DAW's)." : "). Cubase, Nuendo and Reaper send track names automatically."));
+    repaint();
+}
+
+void ThisTrackLabel::paintButton(juce::Graphics& g, bool highlighted, bool down)
+{
+    auto r = getLocalBounds().toFloat().reduced(0.5f);
+    juce::Colour fill = panelRaised.darker(0.1f);
+    if (highlighted) fill = fill.brighter(0.08f);
+    if (down) fill = fill.darker(0.1f);
+    g.setColour(fill);
+    g.fillRoundedRectangle(r, 8.0f);
+    g.setColour(highlighted ? accent.withAlpha(0.7f) : borderLight);
+    g.drawRoundedRectangle(r, 8.0f, 1.0f);
+
+    auto area = getLocalBounds().reduced(12, 0);
+    g.setColour(textDim);
+    g.setFont(font(10.0f, true).withExtraKerningFactor(0.12f));
+    g.drawText("THIS TRACK", area.removeFromTop(area.getHeight() / 2).withTrimmedTop(6), juce::Justification::centredLeft);
+    auto pencil = area.removeFromRight(16).withSizeKeepingCentre(14, 14).toFloat().translated(0.0f, -3.0f);
+    drawPencilIcon(g, pencil, highlighted ? accent : textDim);
+    area.removeFromRight(6);
+    g.setColour(textPrimary);
+    g.setFont(font(15.0f, true));
+    g.drawText(name_, area.withTrimmedBottom(5), juce::Justification::centredLeft, true);
+}
+
 // ---- HeaderBar ---------------------------------------------------------------------------------
 
 HeaderBar::HeaderBar()
 {
-    for (auto* c : std::initializer_list<juce::Component*> { &presetBox, &prevButton, &nextButton, &abButton, &copyButton,
+    for (auto* c : std::initializer_list<juce::Component*> { &thisTrack, &presetBox, &prevButton, &nextButton,
                                                             &resetButton, &saveButton, &presetsButton, &gearButton, &helpButton })
         addAndMakeVisible(c);
-    abButton.getProperties().set("style", "outline");
-    copyButton.getProperties().set("style", "outline");
     presetBox.setTextWhenNothingSelected("Default");
     presetBox.setJustificationType(juce::Justification::centredLeft);
+    presetBox.setTooltip("Preset: the parameter set of this instance (amount, lookahead, group sensitivity...).");
+    prevButton.setTooltip("Previous preset");
+    nextButton.setTooltip("Next preset");
+    resetButton.setTooltip("Reset every parameter of this instance to its default");
+    saveButton.setTooltip("Save the current parameters as a named preset");
+    presetsButton.setTooltip("Load a preset or open the presets folder");
+    gearButton.setTooltip("Settings: max delay / latency, group sensitivity, spectral correction, reset session");
+    helpButton.setTooltip("How to use AlignPro");
+    thisTrack.setTrackName("Track", false);
 }
 
 void HeaderBar::paint(juce::Graphics& g)
 {
     auto r = getLocalBounds();
     // logo
-    auto logo = r.removeFromLeft(320).reduced(16, 0);
+    auto logo = r.removeFromLeft(300).reduced(16, 0);
     drawTargetIcon(g, logo.removeFromLeft(36).withSizeKeepingCentre(34, 34).toFloat(), accent, 2.0f);
     logo.removeFromLeft(12);
     g.setFont(font(22.0f, true).withExtraKerningFactor(0.05f));
     auto titleRow = logo.removeFromTop(logo.getHeight() / 2 + 8).withTrimmedTop(4);
-    const int alignW = juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), "ALIGN ");
+    const int alignW = textWidth(g.getCurrentFont(), "ALIGN ");
     g.setColour(textPrimary);
     g.drawText("ALIGN", titleRow.removeFromLeft(alignW), juce::Justification::centredLeft);
     g.setColour(accent);
@@ -96,12 +137,6 @@ void HeaderBar::paint(juce::Graphics& g)
     g.setColour(textDim);
     g.setFont(font(10.0f, true).withExtraKerningFactor(0.12f));
     g.drawText("MIC PHASE & TIME ALIGNMENT", logo.withTrimmedBottom(6), juce::Justification::topLeft);
-
-    // A/B slot indicator dot on the A/B button
-    auto ab = abButton.getBounds().toFloat();
-    g.setColour(accent);
-    g.setFont(font(10.0f, true));
-    g.drawText(slotLabel_, ab.removeFromRight(16.0f).removeFromTop(14.0f).toNearestInt(), juce::Justification::centred);
 
     g.setColour(border);
     g.fillRect(0, getHeight() - 1, getWidth(), 1);
@@ -122,17 +157,16 @@ void HeaderBar::resized()
     right.removeFromRight(8);
     saveButton.setBounds(right.removeFromRight(92));
 
-    auto centre = row.withSizeKeepingCentre(620, h).translated(-40, 0);
+    auto left = row.withTrimmedLeft(300);
+    thisTrack.setBounds(left.removeFromLeft(250).withSizeKeepingCentre(250, 44));
+
+    auto centre = juce::Rectangle<int>(590, row.getY(), 560, h).withSizeKeepingCentre(560, h);
     prevButton.setBounds(centre.removeFromLeft(h));
     centre.removeFromLeft(6);
     presetBox.setBounds(centre.removeFromLeft(260));
     centre.removeFromLeft(6);
     nextButton.setBounds(centre.removeFromLeft(h));
-    centre.removeFromLeft(14);
-    abButton.setBounds(centre.removeFromLeft(80));
-    centre.removeFromLeft(6);
-    copyButton.setBounds(centre.removeFromLeft(80));
-    centre.removeFromLeft(6);
+    centre.removeFromLeft(10);
     resetButton.setBounds(centre.removeFromLeft(h));
 }
 
@@ -149,6 +183,8 @@ ModeTabs::ModeTabs()
     autoTab.setToggleState(true, juce::dontSendNotification);
     autoTab.onClick = [this] { setManual(false); if (onModeChanged) onModeChanged(false); };
     manualTab.onClick = [this] { setManual(true); if (onModeChanged) onModeChanged(true); };
+    autoTab.setTooltip("AUTO: the analysis decides delay, polarity and phase correction for every mic.");
+    manualTab.setTooltip("MANUAL: fine-tune delay, polarity and correction amount per mic.");
 }
 
 void ModeTabs::setManual(bool manual)
@@ -198,6 +234,74 @@ void ModeTabs::Tab::paintButton(juce::Graphics& g, bool highlighted, bool)
     g.setColour(on ? textPrimary.withAlpha(0.8f) : textFaint);
     g.setFont(font(13.0f));
     g.drawText(subtitle_, area.withTrimmedBottom(8), juce::Justification::centredLeft);
+}
+
+// ---- ViewTabs ----------------------------------------------------------------------------------
+
+ViewTabs::ViewTabs(juce::StringArray titles)
+{
+    for (int i = 0; i < titles.size(); ++i)
+    {
+        auto* t = tabs_.add(new Tab(titles[i]));
+        addAndMakeVisible(t);
+        t->setRadioGroupId(3003);
+        t->setClickingTogglesState(true);
+        t->onClick = [this, i] { setSelected(i); };
+    }
+    if (! tabs_.isEmpty())
+        tabs_[0]->setToggleState(true, juce::dontSendNotification);
+}
+
+void ViewTabs::setSelected(int idx, juce::NotificationType notify)
+{
+    if (idx < 0 || idx >= tabs_.size())
+        return;
+    selected_ = idx;
+    for (int i = 0; i < tabs_.size(); ++i)
+        tabs_[i]->setToggleState(i == idx, juce::dontSendNotification);
+    if (notify != juce::dontSendNotification && onChange)
+        onChange(idx);
+    repaint();
+}
+
+void ViewTabs::paint(juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced(0.5f);
+    g.setColour(panel);
+    g.fillRoundedRectangle(r, 8.0f);
+    g.setColour(border);
+    g.drawRoundedRectangle(r, 8.0f, 1.0f);
+}
+
+void ViewTabs::resized()
+{
+    auto r = getLocalBounds().reduced(4);
+    const int w = tabs_.isEmpty() ? 0 : r.getWidth() / tabs_.size();
+    for (auto* t : tabs_)
+        t->setBounds(r.removeFromLeft(w).reduced(2, 0));
+}
+
+void ViewTabs::Tab::paintButton(juce::Graphics& g, bool highlighted, bool)
+{
+    auto r = getLocalBounds().toFloat().reduced(0.5f);
+    const bool on = getToggleState();
+    if (on)
+    {
+        g.setColour(panelRaised);
+        g.fillRoundedRectangle(r, 6.0f);
+        g.setColour(borderLight);
+        g.drawRoundedRectangle(r, 6.0f, 1.0f);
+        g.setColour(accent);
+        g.fillRoundedRectangle(r.getX() + 10.0f, r.getBottom() - 3.0f, r.getWidth() - 20.0f, 2.5f, 1.2f);
+    }
+    else if (highlighted)
+    {
+        g.setColour(panelRaised.withAlpha(0.6f));
+        g.fillRoundedRectangle(r, 6.0f);
+    }
+    g.setColour(on ? accent : textDim);
+    g.setFont(font(12.0f, true).withExtraKerningFactor(0.1f));
+    g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred);
 }
 
 } // namespace alignpro_plugin

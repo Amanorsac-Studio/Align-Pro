@@ -7,6 +7,7 @@
 #include "ui/CorrelationBar.h"
 #include "ui/GlobalCorrelationPanel.h"
 #include "ui/HeaderBar.h"
+#include "ui/MatrixView.h"
 #include "ui/PhaseCorrectionView.h"
 #include "ui/RightPanels.h"
 #include "ui/Theme.h"
@@ -38,17 +39,23 @@ private:
         void paintButton(juce::Graphics&, bool, bool) override;
     };
 
+    enum CentreView { kWaveforms = 0, kPhase = 1, kMatrix = 2 };
+
     void sessionAnalysisChanged() override;
     void sessionSettingsChanged() override;
     void timerCallback() override;
     void pullAnalysis();
+    void pullInstances();
     void selectTrack(int trackId, int groupIdx);
     void refreshAll();
     void refreshPresetBox();
     void showSettingsMenu();
     void showPresetsMenu();
     void promptSavePreset();
+    void promptRenameThisTrack();
+    void renameTrack(int trackId, const juce::String& name);
     void updateStatus();
+    void showCentreView(int idx);
     void layoutContent();
     void startScreenshotSelfCheck(const juce::File& target);
 
@@ -56,6 +63,7 @@ private:
     AlignProLookAndFeel lookAndFeel_;
     UiState state_;
     int lastVersion_ = -1;
+    int ticks_ = 0;
 
     juce::Component content_;
     HeaderBar header_;
@@ -63,8 +71,10 @@ private:
     GlobalCorrelationPanel globalCorrelation_ { state_ };
     TrackGroupsPanel trackGroups_ { state_ };
     AlignAllButton alignAll_;
+    ViewTabs viewTabs_ { { "WAVEFORMS", "PHASE", "MATRIX" } };
     WaveformAlignmentView waveform_ { state_ };
     PhaseCorrectionView phase_ { state_ };
+    MatrixView matrix_ { state_ };
     CorrelationBar correlation_ { state_ };
     StatusBar statusBar_;
     ControlPanel control_;
@@ -72,7 +82,7 @@ private:
     ReferenceTrackPanel reference_ { state_ };
     PolarityPanel polarity_ { state_ };
     ListenPanel listen_;
-    juce::TooltipWindow tooltips_ { &content_, 600 };
+    juce::TooltipWindow tooltips_ { &content_, 500 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlignProEditor)
 };

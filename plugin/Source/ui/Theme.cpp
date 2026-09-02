@@ -30,6 +30,28 @@ juce::Font labelFont()
     return font(11.0f, true).withExtraKerningFactor(0.08f);
 }
 
+int textWidth(const juce::Font& f, const juce::String& s)
+{
+    return juce::GlyphArrangement::getStringWidthInt(f, s);
+}
+
+void drawPencilIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
+{
+    g.setColour(colour);
+    auto e = r.reduced(r.getWidth() * 0.12f);
+    // body of the pencil: a rotated rounded bar from bottom-left to top-right
+    juce::Path body;
+    body.addRoundedRectangle(-e.getWidth() * 0.55f, -e.getHeight() * 0.12f, e.getWidth() * 0.95f, e.getHeight() * 0.24f, 1.5f);
+    body.applyTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::pi * 0.25f)
+                            .translated(e.getCentreX() + e.getWidth() * 0.05f, e.getCentreY() - e.getHeight() * 0.05f));
+    g.fillPath(body);
+    // tip
+    juce::Path tip;
+    tip.addTriangle(e.getX(), e.getBottom(), e.getX() + e.getWidth() * 0.28f, e.getBottom() - e.getHeight() * 0.08f,
+                    e.getX() + e.getWidth() * 0.08f, e.getBottom() - e.getHeight() * 0.28f);
+    g.fillPath(tip);
+}
+
 void drawPanel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, float corner)
 {
     g.setColour(fill);
@@ -246,6 +268,19 @@ juce::Rectangle<int> PanelComponent::contentArea() const
     return getLocalBounds().withTrimmedTop(38);
 }
 
+juce::Rectangle<int> PanelComponent::titleHitArea() const
+{
+    const int w = theme::textWidth(theme::labelFont(), title_.toUpperCase());
+    return juce::Rectangle<int>(16, 0, w + 2 + 20, 38);
+}
+
+juce::String PanelComponent::getTooltip()
+{
+    if (info_.isEmpty())
+        return {};
+    return titleHitArea().contains(getMouseXYRelative()) ? info_ : juce::String();
+}
+
 // ---- UiState ---------------------------------------------------------------------------------
 
 const alignpro::TrackAnalysis* UiState::track(int trackId) const
@@ -265,9 +300,53 @@ const alignpro::TrackGroup* UiState::group(int idx) const
 
 juce::String UiState::trackName(int trackId) const
 {
+    for (auto& i : instances)
+        if (i.id == trackId && i.name.isNotEmpty())
+            return i.name;
     if (auto* t = track(trackId))
-        return juce::String(t->name);
-    return {};
+        if (! t->name.empty())
+            return juce::String(t->name);
+    return "Track " + juce::String(trackId);
+}
+
+bool UiState::isManualReference(int groupIdx) const
+{
+    return groupIdx >= 0 && groupIdx < (int) manualReference.size() && manualReference[(size_t) groupIdx];
+}
+
+std::vector<int> UiState::ungroupedIds() const
+{
+    std::vector<int> out;
+    auto grouped = [this](int id)
+    {
+        for (auto& g : analysis.groups)
+            for (int t : g.trackIds)
+                if (t == id)
+                    return true;
+        return false;
+    };
+    for (auto& i : instances)
+        if (! grouped(i.id))
+            out.push_back(i.id);
+    // analysed tracks whose instance is gone are dropped by the SessionBus; tracks that exist
+    // only in the analysis (demo data) are listed too so nothing is hidden.
+    for (auto& t : analysis.tracks)
+    {
+        bool known = false;
+        for (auto& i : instances)
+            known = known || i.id == t.trackId;
+        if (! known && ! grouped(t.trackId))
+            out.push_back(t.trackId);
+    }
+    return out;
+}
+
+juce::String UiState::groupName(int groupIdx) const
+{
+    const auto* g = group(groupIdx);
+    if (g == nullptr)
+        return {};
+    return g->name.empty() ? "GROUP " + juce::String(groupIdx + 1) : juce::String(g->name).toUpperCase();
 }
 
 } // namespace alignpro_plugin

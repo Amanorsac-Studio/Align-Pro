@@ -75,6 +75,10 @@ public:
     juce::AudioProcessorValueTreeState& apvts() { return apvts_; }
     int  instanceId() const { return instanceId_; }
     juce::String trackName() const { return trackName_; }
+    /// True when the user typed the track name (it then wins over host-provided names).
+    bool isUserNamed() const { return userNamed_; }
+    /// Rename typed in the UI: goes to the SessionBus (sticky) and is persisted in the state.
+    void setUserTrackName(const juce::String& name);
     /// True when the host bound this instance to ARA: audio comes from the ARA audio source,
     /// no latency is reported, and analysis reads the region content instead of the capture ring.
     bool isARAActive() const;
@@ -83,10 +87,10 @@ public:
     void alignAll();
     alignpro::EngineSettings engineSettings() const;
 
-    // Preset slots A/B/C/D + named presets
+    // Preset slots A/B/C/D (kept in the state, not exposed in the UI) + named presets
     int  currentSlot() const { return currentSlot_; }
     void selectSlot(int slot);                 ///< stores current params in the old slot, loads the new one
-    void copySlotToNext();                     ///< "A > B": copy current slot into the next slot
+    void copySlotToNext();                     ///< copy current slot into the next slot
     void resetToDefaults();
     static juce::File presetDirectory();
     juce::StringArray presetNames() const;     ///< names of the XML presets on disk
@@ -99,7 +103,7 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
     void sessionAnalysisChanged() override;
-    void sessionSettingsChanged() override {}
+    void sessionSettingsChanged() override;   ///< mirrors the bus name / userNamed flag
     void pullOwnResult();
     void snapshotCapture(std::vector<float>& out) const;
 #if JucePlugin_Enable_ARA
@@ -124,6 +128,7 @@ private:
 
     int          instanceId_ = -1;
     juce::String trackName_;
+    bool         userNamed_ = false;
 
     // ---- alignment result pushed message thread -> audio thread ---------------------------
     std::atomic<double> resultDelaySamples_ { 0.0 };

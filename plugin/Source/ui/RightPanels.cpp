@@ -30,6 +30,12 @@ void SegmentToggle::setRightSelected(bool right, juce::NotificationType notify)
         onChange(right);
 }
 
+void SegmentToggle::setTooltips(const juce::String& left, const juce::String& right)
+{
+    left_.setTooltip(left);
+    right_.setTooltip(right);
+}
+
 void SegmentToggle::paint(juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced(0.5f);
@@ -49,10 +55,17 @@ void SegmentToggle::resized()
 // ---- ControlPanel ---------------------------------------------------------------------------------
 
 ControlPanel::ControlPanel(juce::RangedAudioParameter& amountParam)
-    : PanelComponent("Phase Correction"), gauge(amountParam)
+    : PanelComponent("Phase Correction",
+                     "PHASE CORRECTION AMOUNT\nHow much of the designed all-pass phase correction is applied to this "
+                     "mic. 0 % = time alignment and polarity only, 100 % = full spectral phase match to the "
+                     "reference. Drag the gauge, scroll, or double-click to reset."),
+      gauge(amountParam)
 {
     addAndMakeVisible(gauge);
     addAndMakeVisible(modeToggle);
+    gauge.setTooltip("Amount of spectral phase correction (drag up/down, scroll, double-click = default)");
+    modeToggle.setTooltips("AUTO: the analysis sets delay, polarity and correction for every mic",
+                           "MANUAL: fine-tune delay, polarity and amount per mic");
 }
 
 void ControlPanel::resized()
@@ -64,8 +77,17 @@ void ControlPanel::resized()
 
 // ---- DelayOverridePanel -------------------------------------------------------------------------
 
-DelayOverridePanel::DelayOverridePanel(UiState& state) : PanelComponent("Delay Override"), state_(state)
+DelayOverridePanel::DelayOverridePanel(UiState& state)
+    : PanelComponent("Delay Override",
+                     "DELAY OVERRIDE\nFine-tune the delay AlignPro applies to the selected mic. Positive = delay the "
+                     "mic, negative = advance it (within the lookahead set under the gear). Type a value, use the "
+                     "arrows, or switch the unit to samples."),
+      state_(state)
 {
+    valueBox_.setTooltip("Delay applied to the selected mic - click to type a value");
+    down_.setTooltip("Nudge earlier (0.01 ms / 1 sample)");
+    up_.setTooltip("Nudge later (0.01 ms / 1 sample)");
+    units_.setTooltip("Unit of the delay box: milliseconds or samples");
     addAndMakeVisible(trackLabel_);
     trackLabel_.setFont(font(15.0f, true));
     trackLabel_.setJustificationType(juce::Justification::centredLeft);
@@ -132,7 +154,7 @@ void DelayOverridePanel::refresh()
 {
     const auto* t = state_.selectedTrack();
     const bool editable = t != nullptr && ! t->isReference;
-    trackLabel_.setText(t != nullptr ? juce::String(t->name) + (t->isReference ? " (REF)" : "") : juce::String("No track selected"),
+    trackLabel_.setText(t != nullptr ? state_.trackName(t->trackId) + (t->isReference ? " (reference)" : "") : juce::String("No track selected"),
                         juce::dontSendNotification);
     trackLabel_.setColour(juce::Label::textColourId, t != nullptr ? textPrimary : textFaint);
     if (t == nullptr)
@@ -189,10 +211,16 @@ void DelayOverridePanel::paintContent(juce::Graphics& g, juce::Rectangle<int>)
 
 // ---- ReferenceTrackPanel ----------------------------------------------------------------------
 
-ReferenceTrackPanel::ReferenceTrackPanel(const UiState& state) : PanelComponent("Reference Track"), state_(state)
+ReferenceTrackPanel::ReferenceTrackPanel(const UiState& state)
+    : PanelComponent("Reference Track",
+                     "REFERENCE TRACK\nThe mic the other mics of the selected group are aligned to. It is chosen "
+                     "automatically (earliest arrival - usually the closest mic); pick another mic here to align the "
+                     "group to it instead. Only mics of the selected group are listed."),
+      state_(state)
 {
     addAndMakeVisible(combo_);
     combo_.setTextWhenNothingSelected("No group selected");
+    combo_.setTooltip("Reference of the selected group - the other mics are aligned to this one");
     combo_.onChange = [this]
     {
         const int idx = combo_.getSelectedItemIndex();
@@ -214,6 +242,8 @@ void ReferenceTrackPanel::refresh()
     if (g == nullptr)
     {
         combo_.setEnabled(false);
+        caption_ = state_.hasAnalysis() ? "Select a group to see its reference." : "Auto-selected after ALIGN ALL (earliest arrival).";
+        repaint();
         return;
     }
     combo_.setEnabled(true);
@@ -221,20 +251,37 @@ void ReferenceTrackPanel::refresh()
     for (int id : g->trackIds)
     {
         const bool isRef = id == g->referenceTrackId;
-        combo_.addItem(state_.trackName(id) + (isRef ? " (REF)" : ""), (int) ids_.size() + 1);
+        combo_.addItem(state_.trackName(id) + (isRef ? " (reference)" : ""), (int) ids_.size() + 1);
         if (isRef)
             sel = (int) ids_.size() + 1;
         ids_.push_back(id);
     }
     combo_.setSelectedId(sel, juce::dontSendNotification);
+    caption_ = state_.isManualReference(state_.selectedGroupIdx)
+                   ? "chosen by you. Pick another mic to align the group to it."
+                   : "auto-selected: earliest arrival. Change to align to a different mic.";
+    repaint();
+}
+
+void ReferenceTrackPanel::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
+{
+    auto r = area.reduced(16, 0).withTrimmedTop(40);
+    g.setColour(textDim);
+    g.setFont(font(11.0f));
+    g.drawFittedText(caption_, r.removeFromTop(34), juce::Justification::topLeft, 2);
 }
 
 // ---- PolarityPanel ----------------------------------------------------------------------------
 
-PolarityPanel::PolarityPanel(const UiState& state) : PanelComponent("Polarity"), state_(state)
+PolarityPanel::PolarityPanel(const UiState& state)
+    : PanelComponent("Polarity",
+                     "POLARITY\nFlip the polarity of the selected mic. AlignPro sets this automatically when the "
+                     "correlation peak with the reference is negative (e.g. snare bottom); use the button to override."),
+      state_(state)
 {
     addAndMakeVisible(button_);
     button_.setClickingTogglesState(false);
+    button_.setTooltip("Invert the polarity of the selected mic (lit = inverted)");
     button_.onClick = [this]
     {
         if (const auto* t = state_.selectedTrack(); t != nullptr && onToggled)
@@ -286,6 +333,9 @@ ListenPanel::ListenPanel(juce::RangedAudioParameter& listenBeforeParam)
     addAndMakeVisible(icon_);
     toggle_.onChange = [this](bool after) { attachment_.setValueAsCompleteGesture(after ? 0.0f : 1.0f); };
     icon_.onClick = [this] { toggle_.setRightSelected(! toggle_.isRightSelected(), juce::sendNotification); };
+    toggle_.setTooltips("Listen BEFORE: the raw, unaligned signal of this track",
+                        "Listen AFTER: the aligned and corrected signal (normal operation)");
+    icon_.setTooltip("Toggle between hearing this track before and after alignment");
     attachment_.sendInitialUpdate();
 }
 
@@ -316,6 +366,7 @@ StatusBar::StatusBar(juce::RangedAudioParameter& bypassParam)
     bypass_.getProperties().set("style", "outline");
     bypass_.setClickingTogglesState(true);
     bypass_.onClick = [this] { attachment_.setValueAsCompleteGesture(bypass_.getToggleState() ? 1.0f : 0.0f); };
+    bypass_.setTooltip("Bypass this instance (the track passes through unaligned, latency is kept)");
     attachment_.sendInitialUpdate();
 }
 
