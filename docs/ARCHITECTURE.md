@@ -85,7 +85,8 @@ phase. Phase-only, so no magnitude change and no pre-ringing.**
   and left in its own group for manual assignment (never forced, per spec).
 - Track-name prior (kick/snare/oh/room/tom/hat/bass/gtr/vox...) can split a component that mixes
   categories of clearly different instruments; it never merges uncorrelated tracks.
-- Reference: earliest arrival by default (all delays non-negative), user-overridable.
+- Reference: earliest arrival by default, user-overridable. The other tracks are therefore
+  *advanced* (negative delays); the plugin absorbs that with its reported lookahead latency.
 
 ## D5. ARA2: deferred until the SDK is available (OPEN)
 
