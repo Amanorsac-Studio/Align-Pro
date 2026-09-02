@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.22)
+project(AlignPro VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+
+option(ALIGNPRO_BUILD_PLUGIN "Build the JUCE plugin (VST3 + Standalone)" ON)
+option(ALIGNPRO_BUILD_TESTS  "Build the unit/acceptance tests"            ON)
+option(ALIGNPRO_BUILD_TOOLS  "Build the aligncli console harness"         ON)
+set(ALIGNPRO_JUCE_DIR "C:/JUCE" CACHE PATH "Path to a JUCE 8/9 checkout")
+set(ALIGNPRO_ARA_SDK_DIR "" CACHE PATH "Optional path to the ARA SDK (enables ARA2 build)")
+
+if(MSVC)
+    add_compile_options(/utf-8 /permissive- /Zc:__cplusplus)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+endif()
+
+# Pure DSP library (no JUCE dependency)
+add_subdirectory(dsp)
+
+if(ALIGNPRO_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+if(ALIGNPRO_BUILD_TOOLS)
+    add_subdirectory(tools/aligncli)
+endif()
+
+if(ALIGNPRO_BUILD_PLUGIN)
+    if(NOT EXISTS "${ALIGNPRO_JUCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "JUCE not found at ${ALIGNPRO_JUCE_DIR}; set -DALIGNPRO_JUCE_DIR=...")
+    endif()
+    add_subdirectory(${ALIGNPRO_JUCE_DIR} ${CMAKE_BINARY_DIR}/juce EXCLUDE_FROM_ALL)
+    add_subdirectory(plugin)
+endif()
