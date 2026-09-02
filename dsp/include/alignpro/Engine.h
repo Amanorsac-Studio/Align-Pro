@@ -18,7 +18,7 @@ struct EngineSettings {
     GroupingSettings        grouping;
     bool   enableSpectralCorrection = true;
     /// Length of the waveform excerpt (per track, before/after) exported for the UI, in ms.
-    double waveformExcerptMs = 6.0;
+    double waveformExcerptMs = 40.0;
 };
 
 /// Everything the UI needs to show for one track.
@@ -47,6 +47,17 @@ struct SessionAnalysis {
     /// Largest negative delay (samples) requested: the plugin must report at least this much latency
     /// so every track can be rendered with a non-negative delay line.
     double requiredLookaheadSamples = 0.0;
+
+    /// N x N matrices in `tracks` order (row-major, index i*N+j), for the "how do all tracks relate"
+    /// view. `relationMatrix`: peak correlation after the best delay (0..1, how related two mics are
+    /// regardless of timing). `correlationBefore/After`: signed zero-lag correlation (-1..1) between
+    /// the raw tracks and between the aligned+corrected tracks, i.e. what summing them does.
+    std::vector<float> relationMatrix;
+    std::vector<float> correlationBefore;
+    std::vector<float> correlationAfter;
+    /// Offset of `waveformBefore/After` sample 0 relative to the transient centre, in samples
+    /// (negative). The UI draws time 0 at -waveformOffset.
+    int waveformCentreIndex = 0;
 };
 
 class AlignmentEngine {
@@ -63,6 +74,8 @@ public:
                                       const std::vector<TrackGroup>& groups) const;
 
 private:
+    SessionAnalysis finish(const std::vector<TrackCapture>& captures, const std::vector<TrackGroup>& groups,
+                           const std::vector<float>* relationMatrix) const;
     EngineSettings settings_;
 };
 

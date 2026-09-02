@@ -54,11 +54,17 @@ SessionAnalysis AlignmentEngine::analyze(const std::vector<TrackCapture>& captur
     TimeAlignmentAnalyzer aligner(settings_.time);
     AutoGrouper grouper(settings_.grouping);
     const GroupingResult grouping = grouper.group(captures, aligner);
-    return analyzeWithGroups(captures, grouping.groups);
+    return finish(captures, grouping.groups, &grouping.correlationMatrix);
 }
 
 SessionAnalysis AlignmentEngine::analyzeWithGroups(const std::vector<TrackCapture>& captures,
                                                    const std::vector<TrackGroup>& groups) const {
+    return finish(captures, groups, nullptr);
+}
+
+SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& captures,
+                                        const std::vector<TrackGroup>& groups,
+                                        const std::vector<float>* relationMatrix) const {
     SessionAnalysis s;
     s.sampleRate = settings_.time.sampleRate;
     s.groups = groups;
@@ -67,6 +73,12 @@ SessionAnalysis AlignmentEngine::analyzeWithGroups(const std::vector<TrackCaptur
     const double sr = settings_.time.sampleRate;
     const size_t n = commonLength(captures);
     const size_t excerptLen = std::max<size_t>(16, (size_t)(settings_.waveformExcerptMs * 0.001 * sr));
+    s.waveformCentreIndex = (int)(excerptLen / 2);
+
+    // Final (aligned + corrected) signal of every track, for the pairwise "after" matrix.
+    std::vector<std::vector<float>> processedStore(captures.size());
+    std::vector<const float*> processed(captures.size());
+    for (size_t i = 0; i < captures.size(); ++i) processed[i] = captures[i].samples;
 
     std::unordered_map<int, size_t> indexOfTrack;
     s.tracks.resize(captures.size());
@@ -181,12 +193,43 @@ SessionAnalysis AlignmentEngine::analyzeWithGroups(const std::vector<TrackCaptur
             sumBefore += t.alignment.correlationBefore;
             sumAfter  += std::max(after, t.alignment.correlationAfter);
             ++counted;
+
+            processedStore[j] = std::move(corrected);
+            processed[j] = processedStore[j].data();
         }
     }
 
     if (counted > 0) {
         s.globalCorrelationBefore = (float)(sumBefore / counted);
         s.globalCorrelationAfter  = (float)(sumAfter / counted);
+    }
+
+    // Pairwise matrices over all tracks (how everything relates, not just track vs reference).
+    const size_t N = captures.size();
+    s.relationMatrix.assign(N * N, 0.0f);
+    s.correlationBefore.assign(N * N, 0.0f);
+    s.correlationAfter.assign(N * N, 0.0f);
+    if (n > 0) {
+        const size_t nPair = std::min(n, (size_t)(sr * 10.0));
+        for (size_t i = 0; i < N; ++i) {
+            s.relationMatrix[i * N + i] = 1.0f;
+            s.correlationBefore[i * N + i] = 1.0f;
+            s.correlationAfter[i * N + i] = 1.0f;
+            if (captures[i].samples == nullptr) continue;
+            for (size_t j = i + 1; j < N; ++j) {
+                if (captures[j].samples == nullptr) continue;
+                float rel;
+                if (relationMatrix != nullptr && relationMatrix->size() == N * N)
+                    rel = std::max((*relationMatrix)[i * N + j], (*relationMatrix)[j * N + i]);
+                else
+                    rel = aligner.analyze((int)j, captures[i].samples, captures[j].samples, nPair).correlationScore;
+                const float before = TimeAlignmentAnalyzer::correlationCoefficient(captures[i].samples, captures[j].samples, nPair);
+                const float after  = TimeAlignmentAnalyzer::correlationCoefficient(processed[i], processed[j], nPair);
+                s.relationMatrix[i * N + j] = s.relationMatrix[j * N + i] = rel;
+                s.correlationBefore[i * N + j] = s.correlationBefore[j * N + i] = before;
+                s.correlationAfter[i * N + j] = s.correlationAfter[j * N + i] = after;
+            }
+        }
     }
     return s;
 }

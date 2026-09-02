@@ -79,6 +79,13 @@ TEST_CASE("engine: auto-groups drum mics, excludes bass DI, recovers delays and 
 
     // Spectral analysis ran on the sub kick (band phase curve populated).
     CHECK(!a.tracks[2].correction.bandPhaseBefore.empty());
+    // Pairwise matrices: kick mics strongly related, bass unrelated; summing improves after.
+    REQUIRE(a.relationMatrix.size() == 16);
+    CHECK(a.relationMatrix[0 * 4 + 1] > 0.8f);
+    CHECK(a.relationMatrix[0 * 4 + 3] < 0.3f);
+    CHECK(a.correlationAfter[1 * 4 + 2] > a.correlationBefore[1 * 4 + 2]);   // Kick Out vs Sub Kick
+    CHECK(a.correlationAfter[1 * 4 + 2] > 0.9f);
+    CHECK(a.waveformCentreIndex > 0);
     // UI payloads present.
     CHECK(!a.tracks[1].waveformBefore.empty());
     CHECK(a.tracks[1].waveformBefore.size() == a.tracks[1].waveformAfter.size());
