@@ -105,3 +105,12 @@ phase drift. A NumPy reference can be added later under `prototypes/`.
 - Analysis classes (`*Analyzer`, `AutoGrouper`, `AlignmentEngine`) allocate freely and must never
   be called from the audio thread.
 - All buffers are de-interleaved mono `float*` at session sample rate.
+
+## Known limitation (from Agent B's tests): all-pass correction is causal
+
+A delay-free all-pass cascade has monotonically decreasing phase, so it can only add *lag*.
+When the target's residual phase already lags the reference (e.g. the reference went through a
+high-pass and the target did not), the cascade can reduce the residual only modulo 2*pi.
+Planned fix (Phase 3): let the engine spend a few samples of the reported lookahead by advancing
+such a track slightly more than the time-alignment estimate, turning the residual into a lead that
+the cascade can cancel; or apply the cascade to the other tracks of the group instead.
