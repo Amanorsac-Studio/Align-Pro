@@ -130,8 +130,13 @@ void SessionBus::run()
         return;
     }
     alignpro::AlignmentEngine engine(job_->settings);
-    alignpro::SessionAnalysis result = engine.analyze(job_->captures);
-    job_.reset();
+    alignpro::SessionAnalysis result = job_->groups.empty() ? engine.analyze(job_->captures)
+                                                            : engine.analyzeWithGroups(job_->captures, job_->groups);
+    {
+        std::lock_guard<std::mutex> lock(lastJobMutex_);
+        lastJob_ = std::shared_ptr<Job>(std::move(job_));
+        lastJob_->groups.clear();
+    }
     if (threadShouldExit())
     {
         analysing_.store(false);
@@ -140,6 +145,39 @@ void SessionBus::run()
     publish(std::move(result), true);
     analysing_.store(false);
     notifySettingsChanged();
+}
+
+bool SessionBus::reanalyseWithGroups(const std::vector<alignpro::TrackGroup>& groups)
+{
+    std::shared_ptr<Job> last;
+    {
+        std::lock_guard<std::mutex> lock(lastJobMutex_);
+        last = lastJob_;
+    }
+    if (last == nullptr || last->captures.empty())
+        return false;
+    if (analysing_.exchange(true))
+        return false;
+
+    auto job = std::make_unique<Job>();
+    job->settings = last->settings;
+    job->buffers  = last->buffers;
+    job->captures = last->captures;
+    for (size_t i = 0; i < job->captures.size(); ++i)
+    {
+        job->captures[i].samples    = job->buffers[i].data();
+        job->captures[i].numSamples = job->buffers[i].size();
+    }
+    job->groups = groups;
+    {
+        std::lock_guard<std::mutex> lock(analysisMutex_);
+        status_ = "Re-analysing with manual groups...";
+    }
+    job_ = std::move(job);
+    notifySettingsChanged();
+    stopThread(2000);
+    startThread();
+    return true;
 }
 
 void SessionBus::recomputeDerived(alignpro::SessionAnalysis& a) const
@@ -279,7 +317,10 @@ void SessionBus::setReference(int groupIdx, int trackId)
                     t.alignment.delayMs = 0.0;
                 }
             }
+    // Publish the re-based estimate immediately, then refine with a real re-analysis.
+    const auto groups = a.groups;
     publish(std::move(a), false);
+    reanalyseWithGroups(groups);
 }
 
 void SessionBus::moveTrackToGroup(int trackId, int groupIdx)
@@ -297,7 +338,9 @@ void SessionBus::moveTrackToGroup(int trackId, int groupIdx)
     for (auto& g : a.groups)
         if (std::find(g.trackIds.begin(), g.trackIds.end(), g.referenceTrackId) == g.trackIds.end())
             g.referenceTrackId = g.trackIds.empty() ? -1 : g.trackIds.front();
+    const auto groups = a.groups;
     publish(std::move(a), false);
+    reanalyseWithGroups(groups);
 }
 
 int SessionBus::addGroup()

@@ -124,9 +124,47 @@ SessionAnalysis AlignmentEngine::analyzeWithGroups(const std::vector<TrackCaptur
             // 2. Spectral phase correction (static all-pass cascade).
             std::vector<float> corrected = aligned;
             if (settings_.enableSpectralCorrection) {
-                t.correction = phaseAnalyzer.analyze(trackId, ref.samples, aligned.data(), n);
-                if (!t.correction.sections.empty())
-                    corrected = PhaseCorrectionAnalyzer::applyOffline(t.correction.sections, aligned.data(), n, sr, 1.0f);
+                // A causal all-pass can only add lag. If the residual phase says the target still
+                // LAGS the reference, spend a little of the lookahead budget: advance the target a
+                // few extra samples so the residual becomes a lead the cascade can cancel. Pick the
+                // candidate that yields the best final correlation (evaluated on <= 4 s of audio).
+                const double budget = settings_.time.maxDelayMs * 0.001 * sr;
+                const size_t nEval = std::min(n, (size_t)(sr * 4.0));
+                double bestExtra = 0.0;
+                float bestScore = -2.0f;
+                std::vector<double> candidates {0.0};
+                {
+                    const auto bands = phaseAnalyzer.measureBandPhase(ref.samples, aligned.data(), nEval);
+                    double wsum = 0.0, psum = 0.0;
+                    for (auto& b : bands) { wsum += b.coherence; psum += b.coherence * b.phaseDiffRad; }
+                    const bool lagging = wsum > 0.0 && (psum / wsum) > 0.2;
+                    if (lagging)
+                        for (double e : {2.0, 4.0, 8.0, 16.0})
+                            if (t.alignment.delaySamples - e >= -budget) candidates.push_back(e);
+                }
+                for (double extra : candidates) {
+                    std::vector<float> cand = extra == 0.0 ? aligned
+                        : TimeAlignmentAnalyzer::applyDelayOffline(tgt.samples, n, t.alignment.delaySamples - extra,
+                                                                   t.alignment.polarityInverted);
+                    SpectralCorrection c = phaseAnalyzer.analyze(trackId, ref.samples, cand.data(), nEval);
+                    std::vector<float> out = c.sections.empty() ? cand
+                        : PhaseCorrectionAnalyzer::applyOffline(c.sections, cand.data(), n, sr, 1.0f);
+                    const float score = TimeAlignmentAnalyzer::correlationCoefficient(ref.samples, out.data(), nEval);
+                    if (score > bestScore) {
+                        bestScore = score; bestExtra = extra;
+                        t.correction = std::move(c);
+                        aligned = std::move(cand);
+                        corrected = std::move(out);
+                    }
+                }
+                if (bestExtra != 0.0) {
+                    t.alignment.delaySamples -= bestExtra;
+                    t.alignment.delayMs = t.alignment.delaySamples * 1000.0 / sr;
+                    t.alignment.correlationAfter = TimeAlignmentAnalyzer::correlationCoefficient(ref.samples, aligned.data(), n);
+                    s.requiredLookaheadSamples = std::max(s.requiredLookaheadSamples, -t.alignment.delaySamples);
+                }
+                if (nEval != n && !t.correction.sections.empty())   // refresh the curves on the full length
+                    t.correction.bandPhaseBefore = phaseAnalyzer.measureBandPhase(ref.samples, aligned.data(), n);
             } else {
                 t.correction.trackId = trackId;
                 t.correction.bandPhaseBefore = phaseAnalyzer.measureBandPhase(ref.samples, aligned.data(), n);

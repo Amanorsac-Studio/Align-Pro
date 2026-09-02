@@ -103,6 +103,28 @@ TEST_CASE("engine: manual groups path honours the chosen reference") {
     CHECK(a.tracks[0].correction.sections.empty());
 }
 
+TEST_CASE("engine: lagging residual phase is handled by spending lookahead") {
+    // Target = reference through a 2nd-order all-pass: it LAGS at low frequencies, which a causal
+    // cascade alone cannot cancel. The engine may advance it a few extra samples instead.
+    Session s;
+    const auto kick = synth::drumHits(kLen, kSr, 55.0, 24000, 0.12, 3);
+    s.add(0, "Kick In", kick);
+    s.add(1, "Kick Out", synth::allpass2(kick, kSr, 300.0, 0.7));
+    EngineSettings es;
+    es.time.sampleRate = kSr;
+    es.phase.sampleRate = kSr;
+    AlignmentEngine engine(es);
+    TrackGroup g; g.referenceTrackId = 0; g.trackIds = {0, 1};
+    const SessionAnalysis a = engine.analyzeWithGroups(s.captures, {g});
+    REQUIRE(a.tracks.size() == 2);
+    std::printf("    delay %.3f, corr %.3f -> %.3f (global after %.3f), %zu sections\n",
+                a.tracks[1].alignment.delaySamples, a.tracks[1].alignment.correlationBefore,
+                a.tracks[1].alignment.correlationAfter, a.globalCorrelationAfter, a.tracks[1].correction.sections.size());
+    CHECK(a.globalCorrelationAfter >= a.tracks[1].alignment.correlationAfter - 1e-4f);
+    CHECK(a.globalCorrelationAfter > 0.97f);
+    CHECK(a.requiredLookaheadSamples <= es.time.maxDelayMs * 0.001 * kSr);
+}
+
 TEST_CASE("engine: empty input is safe") {
     AlignmentEngine engine;
     const SessionAnalysis a = engine.analyze({});

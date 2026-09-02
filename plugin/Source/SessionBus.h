@@ -112,8 +112,18 @@ private:
         std::vector<std::vector<float>> buffers;
         std::vector<alignpro::TrackCapture> captures;
         alignpro::EngineSettings settings;
+        /// When non-empty the engine runs analyzeWithGroups() (manual override re-analysis).
+        std::vector<alignpro::TrackGroup> groups;
     };
     std::unique_ptr<Job> job_;
+    /// Captures + settings of the last completed analysis, kept so manual regrouping can be
+    /// re-analysed without a new capture pass.
+    std::shared_ptr<Job> lastJob_;
+    std::mutex           lastJobMutex_;
+
+    /// Re-run the engine on the last captures with the given groups (background thread).
+    /// Returns false if no captures exist or an analysis is already running.
+    bool reanalyseWithGroups(const std::vector<alignpro::TrackGroup>& groups);
 
     std::atomic<float> amount_ { 0.8f };
     std::atomic<bool>  bypass_ { false };
