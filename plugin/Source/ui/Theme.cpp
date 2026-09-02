@@ -221,11 +221,11 @@ juce::String formatDelayMs(double ms, bool showPlus)
     return s + " ms";
 }
 
-void drawPlaceholder(juce::Graphics& g, juce::Rectangle<int> area, const juce::String& textPrimary)
+void drawPlaceholder(juce::Graphics& g, juce::Rectangle<int> area, const juce::String& text)
 {
     g.setColour(textFaint);
     g.setFont(font(14.0f));
-    g.drawText(textPrimary, area, juce::Justification::centred);
+    g.drawText(text, area, juce::Justification::centred);
 }
 
 } // namespace theme

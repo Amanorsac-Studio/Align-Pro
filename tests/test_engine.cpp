@@ -35,7 +35,9 @@ Session makeDrumSession() {
     // Sub Kick arrives 60 samples later and is polarity-inverted (a typical sub-kick mic).
     s.add(0, "Kick In",  kick);
     s.add(1, "Kick Out", synth::mix(synth::delaySinc(kick, 36.4), synth::whiteNoise(kLen, 11), 0.02f));
-    s.add(2, "Sub Kick", synth::invert(synth::allpass2(synth::delaySinc(kick, 60.0), kSr, 90.0, 0.7)));
+    // (No all-pass here: its low-frequency group delay legitimately shifts the energy-weighted
+    //  delay estimate; frequency-dependent drift is covered by test_phase_correction.)
+    s.add(2, "Sub Kick", synth::invert(synth::delaySinc(kick, 60.0)));
     s.add(3, "Bass DI",  bass);
     return s;
 }
@@ -75,7 +77,7 @@ TEST_CASE("engine: auto-groups drum mics, excludes bass DI, recovers delays and 
     CHECK(a.globalCorrelationAfter > 0.9f);
     std::printf("    global correlation %.3f -> %.3f\n", a.globalCorrelationBefore, a.globalCorrelationAfter);
 
-    // Spectral correction was attempted on the sub kick (it has a real all-pass drift).
+    // Spectral analysis ran on the sub kick (band phase curve populated).
     CHECK(!a.tracks[2].correction.bandPhaseBefore.empty());
     // UI payloads present.
     CHECK(!a.tracks[1].waveformBefore.empty());

@@ -157,7 +157,7 @@ void AlignProLookAndFeel::drawPopupMenuBackgroundWithOptions(juce::Graphics& g, 
 
 juce::Font AlignProLookAndFeel::getPopupMenuFont() { return font(14.0f); }
 
-void AlignProLookAndFeel::getIdealPopupMenuItemSize(const juce::String& textPrimary, bool isSeparator, int, int& w, int& h)
+void AlignProLookAndFeel::getIdealPopupMenuItemSize(const juce::String& text, bool isSeparator, int, int& w, int& h)
 {
     if (isSeparator)
     {
@@ -166,7 +166,7 @@ void AlignProLookAndFeel::getIdealPopupMenuItemSize(const juce::String& textPrim
         return;
     }
     h = 26;
-    w = juce::GlyphArrangement::getStringWidthInt(getPopupMenuFont(), textPrimary) + 44;
+    w = juce::GlyphArrangement::getStringWidthInt(getPopupMenuFont(), text) + 44;
 }
 
 void AlignProLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
