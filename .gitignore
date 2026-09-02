@@ -8,3 +8,4 @@ out/
 CMakeUserPresets.json
 *.wav
 !tests/data/*.wav
+dist/
