@@ -15,6 +15,9 @@ struct GroupingSettings {
     /// If a track's best link into two different clusters differ by less than this margin the
     /// track is flagged ambiguous (left in its own group, `ambiguous` = true) for manual override.
     float ambiguityMargin      = 0.10f;
+    /// A track whose strongest link is at least this strong clearly belongs with that cluster and is
+    /// never flagged ambiguous (the ambiguity rule targets *moderately* correlated bridge tracks).
+    float ambiguityStrongLink  = 0.75f;
     /// Use host track names ("Kick In", "OH L"...) as a prior that can merge/split groups.
     bool  useNamePrior         = true;
     enum class ReferencePolicy { Earliest, HighestSummedCorrelation };
