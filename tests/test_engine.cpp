@@ -1,0 +1,111 @@
+// End-to-end integration test for AlignmentEngine (Technical Spec acceptance tests for
+// Sections 1-3 combined): a synthetic drum "session" of three mics on one source plus an
+// unrelated bass DI. Requires all DSP modules (A, B, C) to be linked.
+#include "TestFramework.h"
+#include "SyntheticSignals.h"
+#include "alignpro/Engine.h"
+
+#include <cmath>
+#include <cstdio>
+
+using namespace alignpro;
+
+namespace {
+constexpr double kSr = 48000.0;
+constexpr size_t kLen = (size_t)(kSr * 3.0);
+
+struct Session {
+    std::vector<std::vector<float>> buffers;
+    std::vector<TrackCapture> captures;
+    void add(int id, const char* name, std::vector<float> b) {
+        buffers.push_back(std::move(b));
+        captures.push_back({id, name, nullptr, 0});
+        for (size_t i = 0; i < buffers.size(); ++i) {
+            captures[i].samples = buffers[i].data();
+            captures[i].numSamples = buffers[i].size();
+        }
+    }
+};
+
+Session makeDrumSession() {
+    Session s;
+    const auto kick = synth::drumHits(kLen, kSr, 55.0, 24000, 0.12, 3);
+    const auto bass = synth::drumHits(kLen, kSr, 41.0, 30000, 0.30, 99);
+    // Kick In: reference. Kick Out arrives 36.4 samples later (~0.76 ms) with a bit of bleed.
+    // Sub Kick arrives 60 samples later and is polarity-inverted (a typical sub-kick mic).
+    s.add(0, "Kick In",  kick);
+    s.add(1, "Kick Out", synth::mix(synth::delaySinc(kick, 36.4), synth::whiteNoise(kLen, 11), 0.02f));
+    s.add(2, "Sub Kick", synth::invert(synth::allpass2(synth::delaySinc(kick, 60.0), kSr, 90.0, 0.7)));
+    s.add(3, "Bass DI",  bass);
+    return s;
+}
+} // namespace
+
+TEST_CASE("engine: auto-groups drum mics, excludes bass DI, recovers delays and polarity") {
+    Session s = makeDrumSession();
+    EngineSettings es;
+    es.time.sampleRate = kSr;
+    es.phase.sampleRate = kSr;
+    AlignmentEngine engine(es);
+    const SessionAnalysis a = engine.analyze(s.captures);
+
+    REQUIRE(a.tracks.size() == 4);
+    // Grouping: kick mics together, bass alone.
+    REQUIRE(a.groups.size() == 2);
+    const int gKick = a.tracks[0].groupIndex;
+    CHECK(gKick >= 0);
+    CHECK(a.tracks[1].groupIndex == gKick);
+    CHECK(a.tracks[2].groupIndex == gKick);
+    CHECK(a.tracks[3].groupIndex != gKick);
+    // Kick In is the earliest arrival, so it should be the reference.
+    CHECK(a.tracks[0].isReference);
+
+    // Time alignment: Kick Out arrives later, so it must be ADVANCED (negative delay).
+    std::printf("    Kick Out delay %.3f, Sub Kick delay %.3f (inv=%d)\n", a.tracks[1].alignment.delaySamples,
+                a.tracks[2].alignment.delaySamples, (int)a.tracks[2].alignment.polarityInverted);
+    CHECK_NEAR(a.tracks[1].alignment.delaySamples, -36.4, 0.15);
+    CHECK(!a.tracks[1].alignment.polarityInverted);
+    CHECK_NEAR(a.tracks[2].alignment.delaySamples, -60.0, 0.5);
+    CHECK(a.tracks[2].alignment.polarityInverted);
+    CHECK(a.requiredLookaheadSamples >= 59.0);
+
+    // Correlation must improve for every aligned track and globally.
+    for (int i : {1, 2}) CHECK(a.tracks[i].alignment.correlationAfter > a.tracks[i].alignment.correlationBefore);
+    CHECK(a.globalCorrelationAfter > a.globalCorrelationBefore);
+    CHECK(a.globalCorrelationAfter > 0.9f);
+    std::printf("    global correlation %.3f -> %.3f\n", a.globalCorrelationBefore, a.globalCorrelationAfter);
+
+    // Spectral correction was attempted on the sub kick (it has a real all-pass drift).
+    CHECK(!a.tracks[2].correction.bandPhaseBefore.empty());
+    // UI payloads present.
+    CHECK(!a.tracks[1].waveformBefore.empty());
+    CHECK(a.tracks[1].waveformBefore.size() == a.tracks[1].waveformAfter.size());
+    CHECK(!a.tracks[1].bandCorrelationAfter.empty());
+}
+
+TEST_CASE("engine: manual groups path honours the chosen reference") {
+    Session s = makeDrumSession();
+    EngineSettings es;
+    es.time.sampleRate = kSr;
+    es.phase.sampleRate = kSr;
+    es.enableSpectralCorrection = false;
+    AlignmentEngine engine(es);
+
+    TrackGroup g; g.referenceTrackId = 1; g.trackIds = {1, 0, 2};
+    const SessionAnalysis a = engine.analyzeWithGroups(s.captures, {g});
+    REQUIRE(a.groups.size() == 1);
+    CHECK(a.tracks[1].isReference);
+    // Kick In is 36.4 samples EARLIER than the new reference -> must be delayed by +36.4.
+    CHECK_NEAR(a.tracks[0].alignment.delaySamples, +36.4, 0.15);
+    CHECK(a.tracks[3].groupIndex == -1);
+    CHECK(a.tracks[0].correction.sections.empty());
+}
+
+TEST_CASE("engine: empty input is safe") {
+    AlignmentEngine engine;
+    const SessionAnalysis a = engine.analyze({});
+    CHECK(a.tracks.empty());
+    CHECK(a.groups.empty());
+}
+
+int main() { return alignpro::test::runAll(); }
