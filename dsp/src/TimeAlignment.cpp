@@ -132,9 +132,10 @@ AlignmentResult TimeAlignmentAnalyzer::analyze(int trackId, const float* referen
     const int N2 = std::max(2 * N, nextPowerOfTwo(N + 2 * maxLag));
 
     FFT fft(N2);
-    std::vector<std::complex<float>>  bufRef((size_t)N2), bufTgt((size_t)N2), spec((size_t)N2);
-    std::vector<std::complex<double>> accum((size_t)N2);
-    std::vector<double> mag((size_t)N2);
+    const int half = N2 / 2;
+    std::vector<std::complex<float>>  buf((size_t)N2), spec((size_t)N2);
+    std::vector<std::complex<double>> accum((size_t)N2), cross((size_t)half + 1);
+    std::vector<double> mag((size_t)half + 1);
     std::vector<double> window((size_t)N);
     for (int i = 0; i < N; ++i)
         window[(size_t)i] = 0.5 - 0.5 * std::cos(2.0 * kPi * (double)i / (double)N);
@@ -150,10 +151,14 @@ AlignmentResult TimeAlignmentAnalyzer::analyze(int trackId, const float* referen
     // so the correlation peak lands at lag (-D - preShift). Windowing both blocks keeps the
     // correlation symmetric about its peak up to a tilt proportional to the residual lag, which is
     // why the sub-sample estimate is made on a second pass with preShift == the integer estimate.
-    auto accumulate = [&](long preShift) -> int {
+    // Performance: both real blocks are packed into ONE complex FFT (ref -> real part, target ->
+    // imaginary part) and separated in the frequency domain; the cross-spectrum of two real
+    // signals is conjugate-symmetric, so only bins 0..N2/2 are weighted and the rest mirrored.
+    // `blockStride` > 1 skips blocks (used by the coarse pass, where every block is redundant).
+    auto accumulate = [&](long preShift, size_t blockStride) -> int {
         std::fill(accum.begin(), accum.end(), std::complex<double>(0.0, 0.0));
         int used = 0;
-        for (size_t b = 0; b < numBlocks; ++b) {
+        for (size_t b = 0; b < numBlocks; b += blockStride) {
             const long start = (long)(b * (size_t)hop);
             double energyRef = 0.0, energyTgt = 0.0;
             for (int i = 0; i < N2; ++i) {
@@ -165,34 +170,35 @@ AlignmentResult TimeAlignmentAnalyzer::analyze(int trackId, const float* referen
                     if (refIdx < (long)numSamples) r = reference[(size_t)refIdx] * w;
                     if (tgtIdx >= 0 && tgtIdx < (long)numSamples) t = target[(size_t)tgtIdx] * w;
                 }
-                bufRef[(size_t)i] = std::complex<float>(r, 0.0f);
-                bufTgt[(size_t)i] = std::complex<float>(t, 0.0f);
+                buf[(size_t)i] = std::complex<float>(r, t);
                 energyRef += (double)r * r;
                 energyTgt += (double)t * t;
             }
             if (energyRef <= 1e-12 || energyTgt <= 1e-12) continue;   // silent block: nothing to learn
 
-            fft.forward(bufRef.data(), bufRef.data());
-            fft.forward(bufTgt.data(), bufTgt.data());
+            fft.forward(buf.data(), buf.data());
 
             double peakMag = 0.0;
-            for (int k = 0; k < N2; ++k) {
-                const std::complex<double> x = std::complex<double>(bufRef[(size_t)k]);
-                const std::complex<double> y = std::complex<double>(bufTgt[(size_t)k]);
+            for (int k = 0; k <= half; ++k) {
+                const std::complex<double> zk = std::complex<double>(buf[(size_t)k]);
+                const std::complex<double> zn = std::conj(std::complex<double>(buf[(size_t)((N2 - k) % N2)]));
+                const std::complex<double> x = 0.5 * (zk + zn);                          // ref spectrum
+                const std::complex<double> y = std::complex<double>(0.0, -0.5) * (zk - zn); // target spectrum
                 const std::complex<double> g = x * std::conj(y);
+                cross[(size_t)k] = g;
                 mag[(size_t)k] = std::abs(g);
                 if (mag[(size_t)k] > peakMag) peakMag = mag[(size_t)k];
             }
             if (peakMag <= 0.0) continue;
 
             const double thresh = peakMag * threshLin;
-            for (int k = 0; k < N2; ++k) {
+            for (int k = 0; k <= half; ++k) {
                 const double m = mag[(size_t)k];
                 if (m < thresh || m <= 0.0) continue;                   // band limiting
-                const std::complex<double> g = std::complex<double>(bufRef[(size_t)k]) *
-                                               std::conj(std::complex<double>(bufTgt[(size_t)k]));
-                const double w = (beta > 0.0) ? std::pow(m, -beta) : 1.0;  // PHAT-beta weighting
-                accum[(size_t)k] += g * w;
+                const double w = (beta > 0.0) ? std::exp(-beta * std::log(m)) : 1.0;  // PHAT-beta weighting
+                const std::complex<double> gw = cross[(size_t)k] * w;
+                accum[(size_t)k] += gw;
+                if (k != 0 && k != half) accum[(size_t)(N2 - k)] += std::conj(gw);
             }
             ++used;
         }
@@ -226,7 +232,9 @@ AlignmentResult TimeAlignmentAnalyzer::analyze(int trackId, const float* referen
     };
 
     // ---- Pass 1: integer lag over the full search window ----------------------------------------
-    if (accumulate(0) == 0) {
+    // The coarse pass only needs the integer peak: with 50 % overlap every other block is redundant.
+    const size_t coarseStride = numBlocks >= 8 ? 2 : 1;
+    if (accumulate(0, coarseStride) == 0) {
         result.correlationBefore = correlationCoefficient(reference, target, numSamples);
         result.correlationAfter  = result.correlationBefore;
         return result;
@@ -237,7 +245,7 @@ AlignmentResult TimeAlignmentAnalyzer::analyze(int trackId, const float* referen
 
     // ---- Pass 2: re-window the target on the aligned segment, refine around residual lag 0 -------
     // Reported lag = residual + coarseLag; keep it inside [-maxLag, maxLag].
-    accumulate(coarseLag);
+    accumulate(coarseLag, 1);
     computeCorrelation();
     const long residualLag = findPeak(-maxLag - coarseLag, maxLag - coarseLag, peakVal);
     const long peakLag     = residualLag + coarseLag;

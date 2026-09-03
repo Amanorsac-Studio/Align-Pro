@@ -27,6 +27,7 @@ endif()
 
 if(ALIGNPRO_BUILD_TOOLS)
     add_subdirectory(tools/aligncli)
+    add_subdirectory(tools/benchengine)
 endif()
 
 if(ALIGNPRO_BUILD_PLUGIN)
