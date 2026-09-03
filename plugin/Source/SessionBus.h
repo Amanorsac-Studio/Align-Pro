@@ -13,6 +13,13 @@
 //
 // Never touched from the audio thread: each PluginProcessor picks up its own result on the
 // message thread and pushes POD values to its audio thread through atomics.
+//
+// Lifetime (docs/STABILITY.md): the singleton is a leaked heap object that is never destroyed,
+// so no static destructor can run after the host has torn down the MessageManager, and the
+// `this` captured by the deferred notifications stays valid forever. The analysis thread is
+// stopped when the last instance unregisters. Listeners must remove themselves before they die
+// (AlignProProcessor / AlignProEditor do so in their destructors); the listener list is lock-
+// protected because hosts may construct processors on a non-message thread.
 #pragma once
 #include <alignpro/Engine.h>
 #include <juce_core/juce_core.h>
@@ -126,6 +133,11 @@ private:
     SessionBus();
     ~SessionBus() override;
     void run() override;
+    /// Waits for a running analysis and stops the thread (last instance gone / host shutdown).
+    void stopAnalysisThread();
+    /// Posts `fn` to the message thread if a MessageManager exists (drops it otherwise, e.g.
+    /// during host shutdown or a headless setStateInformation before the GUI is up).
+    static void postToMessageThread(std::function<void()> fn);
     /// Stores `analysis` (+ the manual-reference flags when given, else the stored ones are kept
     /// and resized to the new group count) and notifies.
     void publish(alignpro::SessionAnalysis analysis, bool fromAnalysis, const std::vector<bool>* flags = nullptr);
@@ -192,7 +204,9 @@ private:
     std::atomic<bool>  bypass_ { false };
     std::atomic<bool>  listenBefore_ { false };
 
-    juce::ListenerList<Listener> listeners_;
+    /// Lock-protected: processors may register / unregister from a non-message thread while
+    /// the message thread is dispatching a notification.
+    juce::ListenerList<Listener, juce::Array<Listener*, juce::CriticalSection>> listeners_;
 
     JUCE_DECLARE_NON_COPYABLE(SessionBus)
 };

@@ -196,6 +196,9 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
 
 AlignProEditor::~AlignProEditor()
 {
+    // Order matters: no more timer ticks or bus notifications may reach a half-destroyed editor
+    // (child panels with their own timers stop in their own destructors).
+    stopTimer();
     SessionBus::get().removeListener(this);
     setLookAndFeel(nullptr);
 }

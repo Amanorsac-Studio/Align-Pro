@@ -6,13 +6,25 @@ namespace alignpro_plugin {
 
 SessionBus& SessionBus::get()
 {
-    static SessionBus bus;
-    return bus;
+    // Deliberately leaked: a function-local static would be destroyed during static destruction,
+    // possibly after the host deleted the MessageManager and while a callAsync lambda that
+    // captured `this` is still queued. The thread is stopped by the last unregisterInstance().
+    static SessionBus* bus = new SessionBus();
+    return *bus;
 }
 
 SessionBus::SessionBus() : juce::Thread("AlignPro Analysis") {}
 
 SessionBus::~SessionBus() { stopThread(5000); }
+
+void SessionBus::stopAnalysisThread()
+{
+    // The engine cannot be interrupted mid-analysis; wait for it rather than killing the thread
+    // (a killed thread would leave the mutexes / job in an undefined state).
+    signalThreadShouldExit();
+    stopThread(30000);
+    analysing_.store(false);
+}
 
 // ---- registry ------------------------------------------------------------------------------
 
@@ -71,6 +83,7 @@ void SessionBus::unregisterInstance(int id)
 
     if (lastOne)
     {
+        stopAnalysisThread();   // nothing left to analyse; do not outlive the host's teardown
         {
             std::lock_guard<std::mutex> lock(analysisMutex_);
             status_ = {};
@@ -258,6 +271,10 @@ void SessionBus::run()
     }
     if (threadShouldExit())
     {
+        {
+            std::lock_guard<std::mutex> lock(analysisMutex_);
+            status_ = {};   // the "Analysing..." text must not survive an abandoned job
+        }
         analysing_.store(false);
         return;
     }
@@ -432,14 +449,26 @@ void SessionBus::publish(alignpro::SessionAnalysis analysis, bool fromAnalysis, 
     notifyAnalysisChanged();
 }
 
+void SessionBus::postToMessageThread(std::function<void()> fn)
+{
+    // callAsync() would create a MessageManager on demand; during host shutdown (or from a
+    // headless setStateInformation) there is none and creating one is wrong. Drop the
+    // notification instead: listeners re-pull on their next timer tick / version check anyway.
+    if (juce::MessageManager::getInstanceWithoutCreating() == nullptr)
+        return;
+    juce::MessageManager::callAsync(std::move(fn));
+}
+
 void SessionBus::notifyAnalysisChanged()
 {
-    juce::MessageManager::callAsync([this] { listeners_.call([](Listener& l) { l.sessionAnalysisChanged(); }); });
+    // `this` is the never-destroyed singleton; listeners_ is lock-protected and every listener
+    // removes itself before it dies, so a late delivery can only reach live objects.
+    postToMessageThread([this] { listeners_.call([](Listener& l) { l.sessionAnalysisChanged(); }); });
 }
 
 void SessionBus::notifySettingsChanged()
 {
-    juce::MessageManager::callAsync([this] { listeners_.call([](Listener& l) { l.sessionSettingsChanged(); }); });
+    postToMessageThread([this] { listeners_.call([](Listener& l) { l.sessionSettingsChanged(); }); });
 }
 
 alignpro::SessionAnalysis SessionBus::getAnalysis() const

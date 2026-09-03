@@ -30,7 +30,8 @@ class AlignProProcessor final : public juce::AudioProcessor,
                                 private juce::AudioProcessorARAExtension,
 #endif
                                 private juce::AudioProcessorValueTreeState::Listener,
-                                private SessionBus::Listener
+                                private SessionBus::Listener,
+                                private juce::AsyncUpdater
 {
 public:
     static constexpr double kCaptureSeconds   = 10.0;
@@ -45,7 +46,10 @@ public:
     void releaseResources() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    /// Host bypass: pass-through delayed by the same lookahead so PDC stays consistent.
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using juce::AudioProcessor::processBlock;
+    using juce::AudioProcessor::processBlockBypassed;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -112,7 +116,12 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    /// May run on the audio thread (host automation): only sets a flag and triggers the
+    /// AsyncUpdater; the SessionBus setters and setLatencySamples() run in handleAsyncUpdate().
     void parameterChanged(const juce::String& parameterID, float newValue) override;
+    void handleAsyncUpdate() override;
+    /// Shared body of processBlock / processBlockBypassed (capture + delay/polarity/all-pass).
+    void render(juce::AudioBuffer<float>& buffer, bool forceBypass);
     void sessionAnalysisChanged() override;
     void sessionSettingsChanged() override;   ///< mirrors the bus name / userNamed flag
     void pullOwnResult();
@@ -154,10 +163,14 @@ private:
     // ---- audio thread state ------------------------------------------------------------
     std::array<TrackProcessor, 2> channels_;
     double sampleRate_ = 48000.0;
+    int    maxBlock_   = 0;         ///< block size given to prepareToPlay (larger blocks are chunked)
     int    lookaheadSamples_ = 0;
-    std::atomic<int> pendingLatency_ { -1 };
+    std::atomic<bool> prepared_ { false };
 
     // ---- capture ring (written lock-free from processBlock) ------------------------------
+    /// Held by prepareToPlay() while (re)allocating and by snapshotCapture() while copying, so
+    /// a snapshot can never see a buffer that is being resized. Never taken on the audio thread.
+    mutable juce::SpinLock captureLock_;
     std::vector<float>  capture_;
     std::atomic<int>    captureWritePos_ { 0 };
     std::atomic<bool>   captureFilled_ { false };
