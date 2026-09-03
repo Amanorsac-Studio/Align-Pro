@@ -57,6 +57,10 @@ void drawGearIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colo
 void drawDiskIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 void drawFolderIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 void drawResetIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+/// Curved arrow pointing back to the left (undo).
+void drawUndoIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
+/// Partial ring used as a spinner; `angle` in radians rotates it.
+void drawSpinner(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, float angle);
 void drawCheckCircle(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 void drawLinkIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 /// Small pencil (edit) icon.

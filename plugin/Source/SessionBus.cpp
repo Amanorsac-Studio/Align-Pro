@@ -101,19 +101,35 @@ void SessionBus::unregisterInstance(int id)
     notifySettingsChanged();
 }
 
-void SessionBus::setInstanceName(int id, const std::string& name, bool byUser)
+void SessionBus::setInstanceName(int id, const std::string& name, bool byUser, const std::string& source)
 {
     if (name.empty())
         return;
+    const std::string src = ! source.empty() ? source : byUser ? std::string("user") : std::string("host");
+    {
+        std::lock_guard<std::mutex> lock(registryMutex_);
+        bool found = false, changed = false;
+        for (auto& i : instances_)
+            if (i.info.id == id)
+            {
+                found = true;
+                if (i.info.userNamed && ! byUser)
+                    return;   // the user's name wins over a later host-provided one
+                changed = i.info.name != name || i.info.nameSource != src;
+            }
+        if (! found || ! changed)
+            return;
+    }
+    if (byUser)
+        pushUndo("rename to \"" + juce::String(name) + "\"");
     {
         std::lock_guard<std::mutex> lock(registryMutex_);
         for (auto& i : instances_)
             if (i.info.id == id)
             {
-                if (i.info.userNamed && ! byUser)
-                    return;   // the user's name wins over a later host-provided one
                 i.info.name = name;
                 i.info.userNamed = i.info.userNamed || byUser;
+                i.info.nameSource = src;
             }
     }
     {
@@ -150,6 +166,15 @@ bool SessionBus::isUserNamed(int id) const
         if (i.info.id == id)
             return i.info.userNamed;
     return false;
+}
+
+std::string SessionBus::nameSource(int id) const
+{
+    std::lock_guard<std::mutex> lock(registryMutex_);
+    for (auto& i : instances_)
+        if (i.info.id == id)
+            return i.info.nameSource;
+    return "default";
 }
 
 void SessionBus::setInstanceSampleRate(int id, double sampleRate)
@@ -238,7 +263,9 @@ void SessionBus::run()
     }
     if (fresh)
     {
-        // A fresh ALIGN ALL re-picks every reference (earliest arrival): no manual overrides left.
+        // A fresh ALIGN ALL re-picks every reference (earliest arrival): no manual overrides left,
+        // and the undo history refers to a session that no longer exists.
+        clearUndoHistory();
         std::vector<bool> none;
         publish(std::move(result), true, &none);
     }
@@ -465,8 +492,90 @@ void SessionBus::resetSession()
         std::lock_guard<std::mutex> lock(lastJobMutex_);
         lastJob_.reset();
     }
+    clearUndoHistory();
     clearAnalysis();
     notifySettingsChanged();
+}
+
+// ---- undo ------------------------------------------------------------------------------------
+
+void SessionBus::pushUndo(const juce::String& label)
+{
+    Snapshot s;
+    s.label = label;
+    {
+        std::lock_guard<std::mutex> lock(analysisMutex_);
+        s.analysis = analysis_;
+        s.flags    = manualReference_;
+    }
+    {
+        std::lock_guard<std::mutex> lock(registryMutex_);
+        for (auto& i : instances_)
+            s.names.push_back({ i.info.id, i.info.name, i.info.nameSource, i.info.userNamed });
+    }
+    std::lock_guard<std::mutex> lock(undoMutex_);
+    undo_.push_back(std::move(s));
+    if ((int) undo_.size() > kMaxUndo)
+        undo_.erase(undo_.begin(), undo_.begin() + ((int) undo_.size() - kMaxUndo));
+}
+
+bool SessionBus::canUndo() const
+{
+    std::lock_guard<std::mutex> lock(undoMutex_);
+    return ! undo_.empty();
+}
+
+juce::String SessionBus::undoLabel() const
+{
+    std::lock_guard<std::mutex> lock(undoMutex_);
+    return undo_.empty() ? juce::String() : undo_.back().label;
+}
+
+void SessionBus::clearUndoHistory()
+{
+    std::lock_guard<std::mutex> lock(undoMutex_);
+    undo_.clear();
+}
+
+juce::String SessionBus::undo()
+{
+    if (analysing_.load())
+        return {};   // a re-analysis is about to publish: undoing now would be overwritten
+    Snapshot s;
+    {
+        std::lock_guard<std::mutex> lock(undoMutex_);
+        if (undo_.empty())
+            return {};
+        s = std::move(undo_.back());
+        undo_.pop_back();
+    }
+    {
+        std::lock_guard<std::mutex> lock(registryMutex_);
+        for (auto& i : instances_)
+            for (auto& n : s.names)
+                if (n.id == i.info.id)
+                {
+                    i.info.name       = n.name;
+                    i.info.nameSource = n.source;
+                    i.info.userNamed  = n.userNamed;
+                }
+    }
+    // the analysis / capture names follow the registry
+    for (auto& t : s.analysis.tracks)
+        for (auto& n : s.names)
+            if (n.id == t.trackId)
+                t.name = n.name;
+    {
+        std::lock_guard<std::mutex> lock(lastJobMutex_);
+        if (lastJob_ != nullptr)
+            for (auto& c : lastJob_->captures)
+                for (auto& n : s.names)
+                    if (n.id == c.trackId)
+                        c.name = n.name;
+    }
+    publish(std::move(s.analysis), false, &s.flags);
+    notifySettingsChanged();
+    return s.label;
 }
 
 juce::String SessionBus::statusText() const
@@ -486,6 +595,7 @@ void SessionBus::setReference(int groupIdx, int trackId)
     auto& g = a.groups[(size_t) groupIdx];
     if (std::find(g.trackIds.begin(), g.trackIds.end(), trackId) == g.trackIds.end())
         return;
+    pushUndo("reference change");
     g.referenceTrackId = trackId;
     flags.resize(a.groups.size(), false);
     flags[(size_t) groupIdx] = true;
@@ -520,6 +630,7 @@ void SessionBus::moveTrackToGroup(int trackId, int groupIdx)
     auto flags = manualReferenceFlags();
     if (groupIdx < 0 || groupIdx >= (int) a.groups.size())
         return;
+    pushUndo("move to group " + juce::String(groupIdx + 1));
     for (auto& g : a.groups)
         g.trackIds.erase(std::remove(g.trackIds.begin(), g.trackIds.end(), trackId), g.trackIds.end());
     auto& target = a.groups[(size_t) groupIdx];
@@ -539,6 +650,7 @@ void SessionBus::removeTrackFromGroups(int trackId)
 {
     auto a = getAnalysis();
     auto flags = manualReferenceFlags();
+    pushUndo("remove from group");
     for (auto& g : a.groups)
         g.trackIds.erase(std::remove(g.trackIds.begin(), g.trackIds.end(), trackId), g.trackIds.end());
     for (auto& g : a.groups)
@@ -552,6 +664,7 @@ void SessionBus::removeTrackFromGroups(int trackId)
 int SessionBus::addGroup()
 {
     auto a = getAnalysis();
+    pushUndo("add group");
     alignpro::TrackGroup g;
     g.name = "Group " + std::to_string(a.groups.size() + 1);
     a.groups.push_back(g);
@@ -566,6 +679,7 @@ void SessionBus::removeGroup(int groupIdx)
     auto flags = manualReferenceFlags();
     if (groupIdx < 0 || groupIdx >= (int) a.groups.size())
         return;
+    pushUndo("remove group " + juce::String(groupIdx + 1));
     a.groups.erase(a.groups.begin() + groupIdx);
     flags.resize(a.groups.size() + 1, false);
     flags.erase(flags.begin() + groupIdx);
@@ -579,6 +693,7 @@ void SessionBus::renameGroup(int groupIdx, const std::string& name)
     auto a = getAnalysis();
     if (groupIdx < 0 || groupIdx >= (int) a.groups.size() || name.empty())
         return;
+    pushUndo("group rename");
     a.groups[(size_t) groupIdx].name = name;
     publish(std::move(a), false);
 }
@@ -586,6 +701,7 @@ void SessionBus::renameGroup(int groupIdx, const std::string& name)
 void SessionBus::setDelayOverride(int trackId, double ms)
 {
     auto a = getAnalysis();
+    pushUndo("delay override");
     for (auto& t : a.tracks)
         if (t.trackId == trackId)
         {
@@ -598,6 +714,7 @@ void SessionBus::setDelayOverride(int trackId, double ms)
 void SessionBus::setPolarityOverride(int trackId, bool inverted)
 {
     auto a = getAnalysis();
+    pushUndo("polarity change");
     for (auto& t : a.tracks)
         if (t.trackId == trackId)
             t.alignment.polarityInverted = inverted;

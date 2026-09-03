@@ -66,7 +66,9 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
                                                             &viewTabs_, &waveform_, &phase_, &matrix_, &correlation_, &statusBar_,
                                                             &control_, &delayOverride_, &reference_, &polarity_, &listen_ })
         content_.addAndMakeVisible(c);
+    content_.addChildComponent(toast_);   // on top of everything, shown transiently
     showCentreView(kWaveforms);
+    setWantsKeyboardFocus(true);          // Ctrl+Z
 
     // ---- wiring ------------------------------------------------------------------------------
     alignAll_.setTooltip("Capture every registered instance, group the mics and align each group to its reference");
@@ -75,6 +77,10 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
         processor_.alignAll();
         updateStatus();
     };
+    header_.undoButton.onClick = [this] { undo(); };
+    delayOverride_.onDelayReset = [this] { toast("Delay reset to zero"); };
+    listen_.onListenChanged = [this](bool before) { toast(before ? "Listening: Before" : "Listening: After"); };
+    statusBar_.onBypassChanged = [this](bool bypassed) { toast(bypassed ? "Processing bypassed" : "Processing active"); };
     modeTabs_.onModeChanged = [this](bool manual)
     {
         state_.manualMode = manual;
@@ -86,46 +92,65 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
         modeTabs_.setManual(manual);
     };
     viewTabs_.onChange = [this](int idx) { showCentreView(idx); };
-    trackGroups_.onTrackSelected = [this](int trackId, int groupIdx) { selectTrack(trackId, groupIdx); };
-    trackGroups_.onSetReference = [](int groupIdx, int trackId) { SessionBus::get().setReference(groupIdx, trackId); };
-    trackGroups_.onMoveTrack = [](int trackId, int groupIdx)
+    trackGroups_.onTrackSelected = [this](int trackId, int groupIdx)
+    {
+        const bool changed = trackId != state_.selectedTrackId && trackId >= 0;
+        selectTrack(trackId, groupIdx);
+        if (changed)
+            toast("Selected " + state_.trackName(trackId));
+    };
+    auto setReference = [this](int groupIdx, int trackId)
+    {
+        SessionBus::get().setReference(groupIdx, trackId);
+        toast("Reference: " + state_.trackName(trackId));
+    };
+    auto setPolarity = [this](int trackId, bool inv)
+    {
+        SessionBus::get().setPolarityOverride(trackId, inv);
+        toast(inv ? "Polarity inverted" : "Polarity restored");
+    };
+    trackGroups_.onSetReference = setReference;
+    trackGroups_.onMoveTrack = [this](int trackId, int groupIdx)
     {
         auto& bus = SessionBus::get();
         if (groupIdx < 0)
             groupIdx = bus.addGroup();   // "New group"
         bus.moveTrackToGroup(trackId, groupIdx);
+        toast(state_.trackName(trackId) + " moved to group " + juce::String(groupIdx + 1));
     };
-    trackGroups_.onRemoveFromGroup = [](int trackId) { SessionBus::get().removeTrackFromGroups(trackId); };
-    trackGroups_.onPolarityToggled = [](int trackId, bool inv) { SessionBus::get().setPolarityOverride(trackId, inv); };
-    trackGroups_.onAddGroup = [] { SessionBus::get().addGroup(); };
-    trackGroups_.onRemoveGroup = [](int groupIdx) { SessionBus::get().removeGroup(groupIdx); };
-    trackGroups_.onRenameGroup = [](int groupIdx, juce::String name) { SessionBus::get().renameGroup(groupIdx, name.toStdString()); };
-    trackGroups_.onRenameTrack = [this](int trackId, juce::String name) { renameTrack(trackId, name); };
+    trackGroups_.onRemoveFromGroup = [this](int trackId)
+    {
+        SessionBus::get().removeTrackFromGroups(trackId);
+        toast(state_.trackName(trackId) + " removed from its group");
+    };
+    trackGroups_.onPolarityToggled = setPolarity;
+    trackGroups_.onAddGroup = [this] { SessionBus::get().addGroup(); toast("Group added"); };
+    trackGroups_.onRemoveGroup = [this](int groupIdx)
+    {
+        SessionBus::get().removeGroup(groupIdx);
+        toast("Group " + juce::String(groupIdx + 1) + " removed");
+    };
+    trackGroups_.onRenameGroup = [this](int groupIdx, juce::String name)
+    {
+        SessionBus::get().renameGroup(groupIdx, name.toStdString());
+        toast("Group renamed: " + name);
+    };
+    trackGroups_.onRenameTrack = [this](int trackId, juce::String name) { renameTrack(trackId, name); toast("Renamed: " + name.trim()); };
     matrix_.onPairSelected = [this](int trackA, int)
     {
         const auto* t = state_.track(trackA);
         selectTrack(trackA, t != nullptr ? t->groupIndex : -1);
     };
     delayOverride_.onDelayChanged = [](int trackId, double ms) { SessionBus::get().setDelayOverride(trackId, ms); };
-    reference_.onReferenceChosen = [](int groupIdx, int trackId) { SessionBus::get().setReference(groupIdx, trackId); };
-    polarity_.onToggled = [](int trackId, bool inv) { SessionBus::get().setPolarityOverride(trackId, inv); };
+    reference_.onReferenceChosen = setReference;
+    polarity_.onToggled = setPolarity;
 
     header_.thisTrack.onClick = [this] { promptRenameThisTrack(); };
     header_.gearButton.onClick = [this] { showSettingsMenu(); };
     header_.presetsButton.onClick = [this] { showPresetsMenu(); };
     header_.saveButton.onClick = [this] { promptSavePreset(); };
-    header_.resetButton.onClick = [this] { processor_.resetToDefaults(); refreshPresetBox(); };
-    header_.helpButton.onClick = [this]
-    {
-        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "AlignPro",
-            "1. Insert one AlignPro instance on every microphone of a source (e.g. kick in, kick out, sub kick).\n"
-            "2. Play about 10 seconds of the part, then press ALIGN ALL from any instance.\n"
-            "3. AlignPro groups the mics by correlation, picks the earliest mic of each group as reference and "
-            "delays / flips / phase-corrects the others to match it.\n\n"
-            "Every instance shows the whole session. Double-click a track name to rename it, right-click a track to "
-            "change its reference or group, drag tracks between groups. The MATRIX tab shows how every track relates "
-            "to every other one.");
-    };
+    header_.resetButton.onClick = [this] { processor_.resetToDefaults(); refreshPresetBox(); toast("Parameters reset to defaults"); };
+    header_.helpButton.onClick = [this] { showHelp(); };
     header_.prevButton.onClick = [this]
     {
         const int n = header_.presetBox.getNumItems();
@@ -138,11 +163,14 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
     };
     header_.presetBox.onChange = [this]
     {
-        const auto name = header_.presetBox.getText();
-        if (name.isEmpty())
+        // ids 1..N = factory presets, then the user presets on disk
+        const int id = header_.presetBox.getSelectedId();
+        const int numFactory = (int) AlignProProcessor::factoryPresets().size();
+        if (id <= 0)
             return;
-        if (name == "Default") processor_.resetToDefaults();
-        else processor_.loadPreset(name);
+        if (id <= numFactory) processor_.loadFactoryPreset(id - 1);
+        else processor_.loadPreset(header_.presetBox.getText());
+        toast("Preset: " + header_.presetBox.getText());
     };
     refreshPresetBox();
 
@@ -183,6 +211,50 @@ void AlignProEditor::resized()
     content_.setTransform(juce::AffineTransform::scale(scale));
 }
 
+bool AlignProEditor::keyPressed(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)
+        || key == juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0))
+    {
+        undo();
+        return true;
+    }
+    return false;
+}
+
+void AlignProEditor::mouseDown(const juce::MouseEvent&)
+{
+    grabKeyboardFocus();
+}
+
+void AlignProEditor::undo()
+{
+    auto& bus = SessionBus::get();
+    if (! bus.canUndo())
+    {
+        toast("Nothing to undo");
+        return;
+    }
+    const auto label = bus.undo();
+    toast(label.isEmpty() ? juce::String("Undo not possible while analysing") : "Undo: " + label);
+}
+
+void AlignProEditor::showHelp()
+{
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "How to use AlignPro",
+        "1. Insert AlignPro on every mic of the source (kick in, kick out, sub kick, snare top / bottom...).\n"
+        "2. Play about 10 seconds of the part.\n"
+        "3. Press ALIGN ALL in any instance: the mics are grouped by correlation and each group is aligned "
+        "to its reference (earliest arrival).\n"
+        "4. Check the groups and the reference of each group in TRACK GROUPS.\n"
+        "5. Adjust Amount by ear, ideally in mono.\n"
+        "6. LISTEN Before / After to compare.\n\n"
+        "Double-click a track name to rename it. Right-click a track for reference / group actions. "
+        "Click the delay box to reset an override, double-click it to type a value. Ctrl+Z undoes the last change.\n\n"
+        "What AlignPro does NOT do: it never quantises or edits timing - only a constant delay, "
+        "polarity and phase correction per mic.");
+}
+
 void AlignProEditor::layoutContent()
 {
     header_.setBounds(0, 0, kDesignWidth, kRow1H);
@@ -219,6 +291,8 @@ void AlignProEditor::layoutContent()
     y += 124 + kGap;
     polarity_.setBounds(rightX, y, kRightW, columnsBottom - y);
     listen_.setBounds(rightX, kBottomY, kRightW, kBottomH);
+    // toast: bottom centre, floating just above the bottom row over the centre column
+    toast_.setBounds(centreX, kBottomY - 44 - 6, centreW, 44);
 }
 
 void AlignProEditor::showCentreView(int idx)
@@ -253,7 +327,7 @@ void AlignProEditor::pullInstances()
     state_.instances.clear();
     for (const auto& i : SessionBus::get().instances())
         state_.instances.push_back({ i.id, juce::String(i.name) });
-    header_.thisTrack.setTrackName(processor_.trackName(), processor_.isUserNamed());
+    header_.thisTrack.setTrackName(processor_.trackName(), processor_.isUserNamed(), processor_.hostNameSource());
 }
 
 void AlignProEditor::pullAnalysis()
@@ -306,6 +380,18 @@ void AlignProEditor::updateStatus()
     auto& bus = SessionBus::get();
     const bool analysing = bus.isAnalysing();
     alignAll_.setEnabled(! analysing);
+    alignAll_.setButtonText(analysing ? "ANALYSING..." : "ALIGN ALL");
+    statusBar_.setAnalysing(analysing);
+    header_.undoButton.setEnabled(bus.canUndo());
+    header_.undoButton.setTooltip(bus.canUndo() ? "Undo last change (Ctrl+Z): " + bus.undoLabel()
+                                                : juce::String("Undo last change (Ctrl+Z)"));
+    if (wasAnalysing_ && ! analysing)
+    {
+        const int groups = (int) state_.analysis.groups.size();
+        toast(state_.hasAnalysis() ? "Alignment complete: " + juce::String(groups) + (groups == 1 ? " group" : " groups")
+                                   : juce::String("Analysis finished: no captures"));
+    }
+    wasAnalysing_ = analysing;
     auto status = bus.statusText();
     if (analysing)
     {
@@ -368,10 +454,19 @@ void AlignProEditor::refreshPresetBox()
 {
     auto& box = header_.presetBox;
     box.clear(juce::dontSendNotification);
-    box.addItem("Default", 1);
-    int id = 2;
+    int id = 1;
     int select = 1;
-    for (const auto& n : processor_.presetNames())
+    for (const auto& fp : AlignProProcessor::factoryPresets())
+    {
+        box.addItem(fp.name, id);
+        if (processor_.currentPresetName() == fp.name)
+            select = id;
+        ++id;
+    }
+    const auto users = processor_.presetNames();
+    if (! users.isEmpty())
+        box.addSeparator();
+    for (const auto& n : users)
     {
         box.addItem(n, id);
         if (n == processor_.currentPresetName())
@@ -440,9 +535,13 @@ void AlignProEditor::showSettingsMenu()
 void AlignProEditor::showPresetsMenu()
 {
     juce::PopupMenu m;
-    m.addSectionHeader("Presets");
-    m.addItem(1, "Default");
+    m.addSectionHeader("Factory presets");
+    const auto& factory = AlignProProcessor::factoryPresets();
+    for (size_t i = 0; i < factory.size(); ++i)
+        m.addItem(1000 + (int) i, factory[i].name, true, processor_.currentPresetName() == factory[i].name);
     auto names = processor_.presetNames();
+    if (! names.isEmpty())
+        m.addSectionHeader("User presets");
     int id = 10;
     for (const auto& n : names)
         m.addItem(id++, n, true, n == processor_.currentPresetName());
@@ -454,7 +553,7 @@ void AlignProEditor::showPresetsMenu()
     {
         if (safe == nullptr || r == 0)
             return;
-        if (r == 1) { safe->processor_.resetToDefaults(); safe->refreshPresetBox(); }
+        if (r >= 1000) { safe->processor_.loadFactoryPreset(r - 1000); safe->refreshPresetBox(); }
         else if (r == 2) safe->promptSavePreset();
         else if (r == 3)
         {
@@ -472,7 +571,10 @@ void AlignProEditor::showPresetsMenu()
 void AlignProEditor::promptSavePreset()
 {
     auto* w = new juce::AlertWindow("Save preset", "Preset name:", juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor("name", processor_.currentPresetName() == "Default" ? juce::String("My Preset") : processor_.currentPresetName());
+    bool isFactory = false;
+    for (const auto& fp : AlignProProcessor::factoryPresets())
+        isFactory = isFactory || processor_.currentPresetName() == fp.name;
+    w->addTextEditor("name", isFactory ? juce::String("My Preset") : processor_.currentPresetName());
     w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
     w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     juce::Component::SafePointer<AlignProEditor> safe(this);
@@ -507,8 +609,14 @@ void AlignProEditor::startScreenshotSelfCheck(const juce::File& target)
     {
         if (safe == nullptr)
             return;
-        safe->processor_.setUserTrackName("Tom 1");   // this instance: shown ungrouped / not analysed next to the demo
+        // This instance is shown ungrouped / not analysed next to the demo. By default it keeps
+        // its "Track N" name so the THIS TRACK placeholder is visible; ALIGNPRO_SCREENSHOT_NAMED
+        // gives it a user name instead.
+        if (juce::SystemStats::getEnvironmentVariable("ALIGNPRO_SCREENSHOT_NAMED", {}).isNotEmpty())
+            safe->processor_.setUserTrackName("Tom 1");
         safe->loadDemoAnalysis();
+        if (juce::SystemStats::getEnvironmentVariable("ALIGNPRO_SCREENSHOT_TOAST", {}).isNotEmpty())
+            safe->toast("Reference: Kick In");
         const auto tab = juce::SystemStats::getEnvironmentVariable("ALIGNPRO_SCREENSHOT_TAB", {}).toLowerCase();
         if (tab == "matrix") safe->showCentreView(kMatrix);
         else if (tab == "phase") safe->showCentreView(kPhase);
@@ -517,8 +625,13 @@ void AlignProEditor::startScreenshotSelfCheck(const juce::File& target)
             safe->waveform_.setZoomed(true);
         juce::Timer::callAfterDelay(400, [safe, target]
         {
-            if (safe != nullptr)
-                safe->saveSnapshot(target);
+            if (safe == nullptr)
+                return;
+            // ALIGNPRO_SCREENSHOT_PLACEHOLDER: render the header as a fresh, un-named instance
+            // (the Standalone restores a previously saved user name otherwise).
+            if (juce::SystemStats::getEnvironmentVariable("ALIGNPRO_SCREENSHOT_PLACEHOLDER", {}).isNotEmpty())
+                safe->header_.thisTrack.setTrackName("Track 1", false, "default");
+            safe->saveSnapshot(target);
             if (auto* app = juce::JUCEApplicationBase::getInstance())
                 app->systemRequestedQuit();
         });

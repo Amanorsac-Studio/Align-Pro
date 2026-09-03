@@ -44,6 +44,7 @@ void IconButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
         case Icon::Folder:       drawFolderIcon(g, iconArea, colour); break;
         case Icon::Gear:         drawGearIcon(g, iconArea, colour); break;
         case Icon::Reset:        drawResetIcon(g, iconArea, colour); break;
+        case Icon::Undo:         drawUndoIcon(g, iconArea, isEnabled() ? colour : textFaint); break;
         case Icon::Target:       drawTargetIcon(g, iconArea, colour); break;
         case Icon::Sliders:      drawSlidersIcon(g, iconArea.reduced(1.0f), colour); break;
         case Icon::ChevronRight: drawChevron(g, iconArea, false, colour); break;   // drawChevron(false) points right
@@ -68,12 +69,18 @@ void IconButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
 
 // ---- ThisTrackLabel --------------------------------------------------------------------------
 
-void ThisTrackLabel::setTrackName(const juce::String& name, bool userNamed)
+void ThisTrackLabel::setTrackName(const juce::String& name, bool userNamed, const juce::String& source)
 {
     name_ = name;
     userNamed_ = userNamed;
-    setTooltip("This plugin instance sits on the track \"" + name + "\". Click to rename it (the name is saved with the session"
-               + (userNamed ? ", your name wins over the DAW's)." : "). Cubase, Nuendo and Reaper send track names automatically."));
+    source_ = source;
+    juce::String tip = "This plugin instance sits on the track \"" + name + "\". ";
+    if (source == "ara")        tip += "Name from DAW via ARA. ";
+    else if (source == "host")  tip += "Name sent by the DAW. ";
+    else if (source == "user")  tip += "Name typed by you (it wins over the DAW's). ";
+    else                        tip += "Type a name: this DAW does not send track names. ";
+    tip += "Click to rename; the name is saved with the session and shown in every instance.";
+    setTooltip(tip);
     repaint();
 }
 
@@ -95,6 +102,14 @@ void ThisTrackLabel::paintButton(juce::Graphics& g, bool highlighted, bool down)
     auto pencil = area.removeFromRight(16).withSizeKeepingCentre(14, 14).toFloat().translated(0.0f, -3.0f);
     drawPencilIcon(g, pencil, highlighted ? accent : textDim);
     area.removeFromRight(6);
+    if (source_ == "default")
+    {
+        // no DAW name yet: an obvious "editable" hint instead of "Track 3"
+        g.setColour(highlighted ? accent : textDim);
+        g.setFont(font(14.0f).italicised());
+        g.drawText("click to name this track", area.withTrimmedBottom(5), juce::Justification::centredLeft, true);
+        return;
+    }
     g.setColour(textPrimary);
     g.setFont(font(15.0f, true));
     g.drawText(name_, area.withTrimmedBottom(5), juce::Justification::centredLeft, true);
@@ -105,8 +120,10 @@ void ThisTrackLabel::paintButton(juce::Graphics& g, bool highlighted, bool down)
 HeaderBar::HeaderBar()
 {
     for (auto* c : std::initializer_list<juce::Component*> { &thisTrack, &presetBox, &prevButton, &nextButton,
-                                                            &resetButton, &saveButton, &presetsButton, &gearButton, &helpButton })
+                                                            &resetButton, &undoButton, &saveButton, &presetsButton, &gearButton, &helpButton })
         addAndMakeVisible(c);
+    undoButton.setTooltip("Undo last change (Ctrl+Z)");
+    undoButton.setEnabled(false);
     presetBox.setTextWhenNothingSelected("Default");
     presetBox.setJustificationType(juce::Justification::centredLeft);
     presetBox.setTooltip("Preset: the parameter set of this instance (amount, lookahead, group sensitivity...).");
@@ -168,6 +185,8 @@ void HeaderBar::resized()
     nextButton.setBounds(centre.removeFromLeft(h));
     centre.removeFromLeft(10);
     resetButton.setBounds(centre.removeFromLeft(h));
+    centre.removeFromLeft(6);
+    undoButton.setBounds(centre.removeFromLeft(h));
 }
 
 // ---- ModeTabs ----------------------------------------------------------------------------------

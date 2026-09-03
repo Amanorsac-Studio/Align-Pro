@@ -84,7 +84,8 @@ DelayOverridePanel::DelayOverridePanel(UiState& state)
                      "arrows, or switch the unit to samples."),
       state_(state)
 {
-    valueBox_.setTooltip("Delay applied to the selected mic - click to type a value");
+    valueBox_.setTooltip("Delay applied to the selected mic. Click to reset it to 0 ms, double-click to type a value, "
+                         "or use the arrows.");
     down_.setTooltip("Nudge earlier (0.01 ms / 1 sample)");
     up_.setTooltip("Nudge later (0.01 ms / 1 sample)");
     units_.setTooltip("Unit of the delay box: milliseconds or samples");
@@ -94,7 +95,16 @@ DelayOverridePanel::DelayOverridePanel(UiState& state)
     trackLabel_.setColour(juce::Label::textColourId, textPrimary);
 
     addAndMakeVisible(valueBox_);
-    valueBox_.setEditable(true, false, false);
+    valueBox_.setEditable(false, true, false);   // double-click types, single click resets
+    valueBox_.onSingleClick = [this]
+    {
+        const auto* t = state_.selectedTrack();
+        if (t == nullptr || t->isReference || ! onDelayChanged)
+            return;
+        onDelayChanged(t->trackId, 0.0);
+        if (onDelayReset)
+            onDelayReset();
+    };
     valueBox_.setFont(font(20.0f, true));
     valueBox_.setJustificationType(juce::Justification::centred);
     valueBox_.setColour(juce::Label::textColourId, textPrimary);
@@ -331,7 +341,12 @@ ListenPanel::ListenPanel(juce::RangedAudioParameter& listenBeforeParam)
 {
     addAndMakeVisible(toggle_);
     addAndMakeVisible(icon_);
-    toggle_.onChange = [this](bool after) { attachment_.setValueAsCompleteGesture(after ? 0.0f : 1.0f); };
+    toggle_.onChange = [this](bool after)
+    {
+        attachment_.setValueAsCompleteGesture(after ? 0.0f : 1.0f);
+        if (onListenChanged)
+            onListenChanged(! after);
+    };
     icon_.onClick = [this] { toggle_.setRightSelected(! toggle_.isRightSelected(), juce::sendNotification); };
     toggle_.setTooltips("Listen BEFORE: the raw, unaligned signal of this track",
                         "Listen AFTER: the aligned and corrected signal (normal operation)");
@@ -365,7 +380,12 @@ StatusBar::StatusBar(juce::RangedAudioParameter& bypassParam)
     addAndMakeVisible(bypass_);
     bypass_.getProperties().set("style", "outline");
     bypass_.setClickingTogglesState(true);
-    bypass_.onClick = [this] { attachment_.setValueAsCompleteGesture(bypass_.getToggleState() ? 1.0f : 0.0f); };
+    bypass_.onClick = [this]
+    {
+        attachment_.setValueAsCompleteGesture(bypass_.getToggleState() ? 1.0f : 0.0f);
+        if (onBypassChanged)
+            onBypassChanged(bypass_.getToggleState());
+    };
     bypass_.setTooltip("Bypass this instance (the track passes through unaligned, latency is kept)");
     attachment_.sendInitialUpdate();
 }
@@ -383,12 +403,34 @@ void StatusBar::setStatus(juce::String line1, juce::String line2, bool ok)
     repaint();
 }
 
+void StatusBar::setAnalysing(bool analysing)
+{
+    if (analysing == analysing_)
+        return;
+    analysing_ = analysing;
+    if (analysing)
+        startTimerHz(30);
+    else
+        stopTimer();
+    repaint();
+}
+
+void StatusBar::timerCallback()
+{
+    spin_ += 0.25f;
+    if (spin_ > juce::MathConstants<float>::twoPi)
+        spin_ -= juce::MathConstants<float>::twoPi;
+    repaint(0, 0, 60, getHeight());
+}
+
 void StatusBar::paint(juce::Graphics& g)
 {
     drawPanel(g, getLocalBounds().toFloat());
     auto r = getLocalBounds().reduced(16, 0);
     auto icon = r.removeFromLeft(30).withSizeKeepingCentre(24, 24).toFloat();
-    if (ok_)
+    if (analysing_)
+        drawSpinner(g, icon, accent, spin_);
+    else if (ok_)
         drawCheckCircle(g, icon, green);
     else
     {
@@ -403,6 +445,56 @@ void StatusBar::paint(juce::Graphics& g)
     g.setColour(textDim);
     g.setFont(font(12.0f));
     g.drawText(line2_, r.withTrimmedBottom(16), juce::Justification::centredLeft);
+}
+
+// ---- Toast --------------------------------------------------------------------------------------
+
+Toast::Toast()
+{
+    setInterceptsMouseClicks(false, false);
+    setVisible(false);
+}
+
+void Toast::show(const juce::String& text)
+{
+    text_ = text;
+    shownAt_ = juce::Time::getMillisecondCounter();
+    alpha_ = 1.0f;
+    setVisible(true);
+    toFront(false);
+    startTimerHz(30);
+    repaint();
+}
+
+void Toast::timerCallback()
+{
+    constexpr juce::uint32 kHoldMs = 1500, kFadeMs = 350;
+    const auto elapsed = juce::Time::getMillisecondCounter() - shownAt_;
+    if (elapsed < kHoldMs)
+        return;
+    alpha_ = 1.0f - (float) (elapsed - kHoldMs) / (float) kFadeMs;
+    if (alpha_ <= 0.0f)
+    {
+        alpha_ = 0.0f;
+        stopTimer();
+        setVisible(false);
+    }
+    repaint();
+}
+
+void Toast::paint(juce::Graphics& g)
+{
+    if (text_.isEmpty() || alpha_ <= 0.0f)
+        return;
+    g.setFont(font(14.0f, true));
+    const int w = textWidth(g.getCurrentFont(), text_) + 40;
+    auto r = getLocalBounds().withSizeKeepingCentre(juce::jmin(w, getWidth()), 36).toFloat();
+    g.setColour(panelRaised.withAlpha(0.96f * alpha_));
+    g.fillRoundedRectangle(r, 18.0f);
+    g.setColour(accent.withAlpha(0.7f * alpha_));
+    g.drawRoundedRectangle(r.reduced(0.5f), 18.0f, 1.0f);
+    g.setColour(textPrimary.withAlpha(alpha_));
+    g.drawText(text_, r.toNearestInt(), juce::Justification::centred, true);
 }
 
 } // namespace alignpro_plugin

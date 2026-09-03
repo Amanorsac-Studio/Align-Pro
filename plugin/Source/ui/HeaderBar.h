@@ -8,7 +8,7 @@ namespace alignpro_plugin {
 
 class IconButton final : public juce::Button {
 public:
-    enum class Icon { Save, Folder, Gear, Help, Reset, Target, Sliders, ChevronLeft, ChevronRight, Plus };
+    enum class Icon { Save, Folder, Gear, Help, Reset, Undo, Target, Sliders, ChevronLeft, ChevronRight, Plus };
     IconButton(Icon icon, juce::String label = {});
     void paintButton(juce::Graphics&, bool highlighted, bool down) override;
     void setAccent(bool a) { accent_ = a; repaint(); }
@@ -18,14 +18,17 @@ private:
     bool accent_ = false;
 };
 
-/// "THIS TRACK: Kick In" + pencil icon. Clicking it renames the instance's own track.
+/// "THIS TRACK: Kick In" + pencil icon. Clicking it renames the instance's own track. While the
+/// name is still the default "Track N" a "click to name this track" placeholder is shown.
 class ThisTrackLabel final : public juce::Button {
 public:
     ThisTrackLabel() : juce::Button("This track") {}
     void paintButton(juce::Graphics&, bool highlighted, bool down) override;
-    void setTrackName(const juce::String& name, bool userNamed);
+    /// `source`: "default" | "host" | "ara" | "user" (drives the placeholder and the tooltip).
+    void setTrackName(const juce::String& name, bool userNamed, const juce::String& source = "default");
 private:
     juce::String name_ { "Track" };
+    juce::String source_ { "default" };
     bool userNamed_ = false;
 };
 
@@ -40,6 +43,7 @@ public:
     IconButton prevButton { IconButton::Icon::ChevronLeft };
     IconButton nextButton { IconButton::Icon::ChevronRight };
     IconButton resetButton { IconButton::Icon::Reset };
+    IconButton undoButton { IconButton::Icon::Undo };
     IconButton saveButton { IconButton::Icon::Save, "Save" };
     IconButton presetsButton { IconButton::Icon::Folder, "Presets" };
     IconButton gearButton { IconButton::Icon::Gear };

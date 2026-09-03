@@ -26,8 +26,95 @@ AlignProPlaybackRenderer::AlignProPlaybackRenderer(ARA::PlugIn::DocumentControll
 AlignProPlaybackRenderer::~AlignProPlaybackRenderer()
 {
     cancelPendingUpdate();
+    unsubscribeNameListeners();
     const juce::SpinLock::ScopedLockType lock(slotLock_);
     clearSlots();
+}
+
+// ---- host track name -------------------------------------------------------------------------
+
+juce::String AlignProPlaybackRenderer::deriveHostName() const
+{
+    // Priority per region: region sequence (= the DAW track) > playback region > audio source.
+    // The first region that yields a name wins (all regions of one instance sit on one track).
+    auto fromProperty = [](const ARA::PlugIn::OptionalProperty<ARA::ARAUtf8String>& p) -> juce::String
+    {
+        const char* s = p;
+        return s != nullptr ? juce::String::fromUTF8(s).trim() : juce::String();
+    };
+    juce::String regionName, sourceName;
+    for (auto* region : getPlaybackRegions())
+    {
+        if (auto* seq = region->getRegionSequence())
+            if (auto n = fromProperty(seq->getName()); n.isNotEmpty())
+                return n;
+        if (regionName.isEmpty())
+            regionName = fromProperty(region->getName());
+        if (sourceName.isEmpty())
+            if (auto* mod = region->getAudioModification())
+                if (auto* src = mod->getAudioSource())
+                    sourceName = fromProperty(src->getName());
+    }
+    return regionName.isNotEmpty() ? regionName : sourceName;
+}
+
+void AlignProPlaybackRenderer::refreshHostName(bool force)
+{
+    const auto name = deriveHostName();
+    if (! force && name == hostName_)
+        return;
+    hostName_ = name;
+    if (name.isNotEmpty() && onHostNameChanged)
+        onHostNameChanged(name);
+}
+
+void AlignProPlaybackRenderer::subscribeNameListeners()
+{
+    unsubscribeNameListeners();
+    for (auto* region : getPlaybackRegions())
+    {
+        region->addListener(this);
+        listenedRegions_.push_back(region);
+        if (auto* seq = region->getRegionSequence())
+            if (std::find(listenedSequences_.begin(), listenedSequences_.end(), seq) == listenedSequences_.end())
+            {
+                seq->addListener(this);
+                listenedSequences_.push_back(seq);
+            }
+    }
+    refreshHostName();
+}
+
+void AlignProPlaybackRenderer::unsubscribeNameListeners()
+{
+    for (auto* r : listenedRegions_)
+        r->removeListener(this);
+    listenedRegions_.clear();
+    for (auto* s : listenedSequences_)
+        s->removeListener(this);
+    listenedSequences_.clear();
+}
+
+void AlignProPlaybackRenderer::didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion*)
+{
+    subscribeNameListeners();   // the region may have moved to another track (region sequence)
+}
+
+void AlignProPlaybackRenderer::willDestroyPlaybackRegion(juce::ARAPlaybackRegion* region)
+{
+    region->removeListener(this);
+    listenedRegions_.erase(std::remove(listenedRegions_.begin(), listenedRegions_.end(), region), listenedRegions_.end());
+}
+
+void AlignProPlaybackRenderer::didUpdateRegionSequenceProperties(juce::ARARegionSequence*)
+{
+    refreshHostName();   // the user renamed the DAW track
+}
+
+void AlignProPlaybackRenderer::willDestroyRegionSequence(juce::ARARegionSequence* seq)
+{
+    seq->removeListener(this);
+    listenedSequences_.erase(std::remove(listenedSequences_.begin(), listenedSequences_.end(), seq), listenedSequences_.end());
 }
 
 // ---- message-thread accessors used by the processor ----------------------------------------
@@ -97,11 +184,13 @@ void AlignProPlaybackRenderer::reset()
 void AlignProPlaybackRenderer::didAddPlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept
 {
     rebuildSlots();
+    subscribeNameListeners();
 }
 
 void AlignProPlaybackRenderer::didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept
 {
     rebuildSlots();
+    subscribeNameListeners();
 }
 
 void AlignProPlaybackRenderer::didUpdateAudioSourceProperties(juce::ARAAudioSource*)

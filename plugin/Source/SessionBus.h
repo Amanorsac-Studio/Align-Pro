@@ -46,6 +46,9 @@ public:
         int         id = -1;
         std::string name;
         bool        userNamed = false;   ///< the user typed this name; host names no longer replace it
+        /// Where the current name came from: "default" ("Track N"), "host" (VST3/AU track info),
+        /// "ara" (ARA region sequence / playback region / audio source name) or "user" (typed).
+        std::string nameSource { "default" };
         double      sampleRate = 48000.0;
     };
 
@@ -55,10 +58,12 @@ public:
     int  registerInstance(SnapshotFn snapshot, double sampleRate);
     void unregisterInstance(int id);
     /// byUser = true: rename typed in the UI (sticky). byUser = false: host-provided name,
-    /// ignored when the user already named the track.
-    void setInstanceName(int id, const std::string& name, bool byUser);
+    /// ignored when the user already named the track. `source` tags InstanceInfo::nameSource
+    /// ("ara", "host"...); empty = "user" when byUser, else "host".
+    void setInstanceName(int id, const std::string& name, bool byUser, const std::string& source = {});
     std::string instanceName(int id) const;
     bool isUserNamed(int id) const;
+    std::string nameSource(int id) const;
     void setInstanceSampleRate(int id, double sampleRate);
     std::vector<InstanceInfo> instances() const;
 
@@ -90,6 +95,18 @@ public:
     void renameGroup(int groupIdx, const std::string& name);
     void setDelayOverride(int trackId, double ms);
     void setPolarityOverride(int trackId, bool inverted);
+
+    // ---- undo history ----------------------------------------------------------------------
+    /// Every manual action above (and a user rename) pushes a snapshot of the analysis, the
+    /// manual-reference flags and the track names before it changes anything. Up to 30 kept.
+    static constexpr int kMaxUndo = 30;
+    bool canUndo() const;
+    /// Label of the action undo() would revert ("reference change", "delay override"...), or empty.
+    juce::String undoLabel() const;
+    /// Restores the previous snapshot and republishes it. Returns the label of the undone action,
+    /// or an empty string when nothing was undone (empty history or an analysis is running).
+    juce::String undo();
+    void clearUndoHistory();
 
     // ---- global settings -------------------------------------------------------------------
     void  setAmount(float amount01);
@@ -154,6 +171,22 @@ private:
     /// Re-run the engine on the last captures with the given groups (background thread).
     /// Returns false if no captures exist or an analysis is already running.
     bool reanalyseWithGroups(const std::vector<alignpro::TrackGroup>& groups);
+
+    struct NameRecord {
+        int id = -1;
+        std::string name, source;
+        bool userNamed = false;
+    };
+    struct Snapshot {
+        juce::String label;
+        alignpro::SessionAnalysis analysis;
+        std::vector<bool> flags;
+        std::vector<NameRecord> names;
+    };
+    /// Message thread: records the current state under `label` before a manual action.
+    void pushUndo(const juce::String& label);
+    mutable std::mutex     undoMutex_;
+    std::vector<Snapshot>  undo_;
 
     std::atomic<float> amount_ { 0.8f };
     std::atomic<bool>  bypass_ { false };

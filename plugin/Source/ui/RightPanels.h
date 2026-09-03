@@ -35,14 +35,40 @@ public:
     void resized() override;
     void refresh();
     std::function<void(int trackId, double ms)> onDelayChanged;
+    /// Single click on the value box: the override was reset to 0 ms (for feedback).
+    std::function<void()> onDelayReset;
 private:
+    /// Value box: single click = reset to 0 ms, double-click = type a value.
+    class ClickLabel final : public juce::Label, private juce::Timer {
+    public:
+        std::function<void()> onSingleClick;
+        void mouseUp(const juce::MouseEvent& e) override
+        {
+            juce::Label::mouseUp(e);
+            // wait for a possible second click before treating it as a reset
+            if (isEnabled() && ! isBeingEdited() && e.mouseWasClicked() && e.getNumberOfClicks() == 1)
+                startTimer(260);
+        }
+        void mouseDoubleClick(const juce::MouseEvent& e) override
+        {
+            stopTimer();
+            juce::Label::mouseDoubleClick(e);
+        }
+    private:
+        void timerCallback() override
+        {
+            stopTimer();
+            if (! isBeingEdited() && onSingleClick)
+                onSingleClick();
+        }
+    };
     void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
     void nudge(double direction);
     void commitText();
     double currentMs() const;
     UiState& state_;
     juce::Label trackLabel_;
-    juce::Label valueBox_;
+    ClickLabel valueBox_;
     IconButton down_ { IconButton::Icon::ChevronLeft };
     IconButton up_ { IconButton::Icon::ChevronRight };
     juce::ComboBox units_;
@@ -84,23 +110,46 @@ public:
     explicit ListenPanel(juce::RangedAudioParameter& listenBeforeParam);
     void resized() override;
     void paint(juce::Graphics&) override;
+    /// User clicked Before / After (not fired for host automation).
+    std::function<void(bool before)> onListenChanged;
 private:
     juce::ParameterAttachment attachment_;
     SegmentToggle toggle_ { "Before", "After" };
     IconButton icon_ { IconButton::Icon::Sliders };
 };
 
-class StatusBar final : public juce::Component {
+class StatusBar final : public juce::Component, private juce::Timer {
 public:
     explicit StatusBar(juce::RangedAudioParameter& bypassParam);
     void resized() override;
     void paint(juce::Graphics&) override;
     void setStatus(juce::String line1, juce::String line2, bool ok);
+    /// While analysing the status icon becomes a spinning ring.
+    void setAnalysing(bool analysing);
+    /// User clicked BYPASS (not fired for host automation).
+    std::function<void(bool bypassed)> onBypassChanged;
 private:
+    void timerCallback() override;
     juce::ParameterAttachment attachment_;
     juce::TextButton bypass_ { "BYPASS" };
     juce::String line1_ { "Ready" }, line2_ { "Press ALIGN ALL to analyse the session" };
     bool ok_ = false;
+    bool analysing_ = false;
+    float spin_ = 0.0f;
+};
+
+/// Small transient message at the bottom centre of the editor ("Reference: Kick In").
+/// Shown for ~1.5 s, then fades out.
+class Toast final : public juce::Component, private juce::Timer {
+public:
+    Toast();
+    void show(const juce::String& text);
+    void paint(juce::Graphics&) override;
+private:
+    void timerCallback() override;
+    juce::String text_;
+    juce::uint32 shownAt_ = 0;
+    float alpha_ = 0.0f;
 };
 
 } // namespace alignpro_plugin

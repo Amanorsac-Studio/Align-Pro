@@ -26,6 +26,8 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+    bool keyPressed(const juce::KeyPress&) override;   ///< Ctrl+Z = undo
+    void mouseDown(const juce::MouseEvent&) override;  ///< takes keyboard focus for the shortcut
 
     /// Fills the SessionBus with the hand-written demo analysis.
     void loadDemoAnalysis();
@@ -55,6 +57,9 @@ private:
     void promptRenameThisTrack();
     void renameTrack(int trackId, const juce::String& name);
     void updateStatus();
+    void showHelp();
+    void undo();
+    void toast(const juce::String& text) { toast_.show(text); }
     void showCentreView(int idx);
     void layoutContent();
     void startScreenshotSelfCheck(const juce::File& target);
@@ -64,6 +69,7 @@ private:
     UiState state_;
     int lastVersion_ = -1;
     int ticks_ = 0;
+    bool wasAnalysing_ = false;
 
     juce::Component content_;
     HeaderBar header_;
@@ -82,6 +88,7 @@ private:
     ReferenceTrackPanel reference_ { state_ };
     PolarityPanel polarity_ { state_ };
     ListenPanel listen_;
+    Toast toast_;
     juce::TooltipWindow tooltips_ { &content_, 500 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlignProEditor)

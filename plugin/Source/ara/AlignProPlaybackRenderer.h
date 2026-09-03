@@ -15,6 +15,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -22,6 +23,8 @@ namespace alignpro_plugin {
 
 class AlignProPlaybackRenderer final : public juce::ARAPlaybackRenderer,
                                        private juce::ARAAudioSource::Listener,
+                                       private juce::ARAPlaybackRegion::Listener,
+                                       private juce::ARARegionSequence::Listener,
                                        private juce::AsyncUpdater
 {
 public:
@@ -30,6 +33,17 @@ public:
 
     explicit AlignProPlaybackRenderer(ARA::PlugIn::DocumentController* dc);
     ~AlignProPlaybackRenderer() override;
+
+    // ---- host track name (ARCHITECTURE.md D5 / D1) -------------------------------------------
+    /// Called on the host's main thread whenever the name derived from the assigned regions
+    /// changes: region sequence name (= DAW track) > playback region name > audio source name.
+    /// Set by the owning AlignProProcessor once bound (didBindToARA); it forwards to the
+    /// SessionBus through MessageManager::callAsync.
+    std::function<void(juce::String)> onHostNameChanged;
+    /// Name currently derived from the regions (empty when the host provides none).
+    juce::String hostName() const { return hostName_; }
+    /// Re-derives the name from the regions; notifies when it changed (or when `force`).
+    void refreshHostName(bool force = false);
 
     /// Live user parameters, written by the processor on the audio thread right before processBlock.
     struct LiveParams {
@@ -68,6 +82,18 @@ private:
     void doUpdateAudioSourceContent(juce::ARAAudioSource*, juce::ARAContentUpdateScopes) override;
     void willDestroyAudioSource(juce::ARAAudioSource*) override;
     void handleAsyncUpdate() override;   ///< deferred rebuild after a source content/property change
+
+    // ---- name listeners: regions (name / region sequence change) + region sequences (track rename)
+    void didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion*) override;
+    void willDestroyPlaybackRegion(juce::ARAPlaybackRegion*) override;
+    void didUpdateRegionSequenceProperties(juce::ARARegionSequence*) override;
+    void willDestroyRegionSequence(juce::ARARegionSequence*) override;
+    void subscribeNameListeners();   ///< main thread: (re)attach to the current regions / sequences
+    void unsubscribeNameListeners();
+    juce::String deriveHostName() const;
+    std::vector<juce::ARAPlaybackRegion*>  listenedRegions_;
+    std::vector<juce::ARARegionSequence*>  listenedSequences_;
+    juce::String                           hostName_;
 
     struct Slot {
         juce::ARAPlaybackRegion* region = nullptr;

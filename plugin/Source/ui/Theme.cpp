@@ -212,6 +212,35 @@ void drawResetIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour col
     g.fillPath(head);
 }
 
+void drawUndoIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
+{
+    g.setColour(colour);
+    auto e = r.reduced(1.5f);
+    // arc from the arrow head (left, slightly above centre) round the bottom to the right
+    juce::Path p;
+    const float cx = e.getCentreX(), cy = e.getCentreY() + 1.0f;
+    const float rx = e.getWidth() * 0.42f, ry = e.getHeight() * 0.42f;
+    p.addCentredArc(cx, cy, rx, ry, 0.0f, juce::MathConstants<float>::pi * 1.5f, juce::MathConstants<float>::pi * 0.5f + 0.35f, true);
+    g.strokePath(p, juce::PathStrokeType(1.6f));
+    // arrow head at the left end of the arc, pointing left / up
+    const float ax = cx - rx, ay = cy;
+    juce::Path head;
+    head.addTriangle(ax - 3.5f, ay - 0.5f, ax + 2.5f, ay - 4.0f, ax + 2.5f, ay + 3.0f);
+    g.fillPath(head);
+}
+
+void drawSpinner(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, float angle)
+{
+    auto e = r.reduced(1.5f);
+    g.setColour(colour.withAlpha(0.25f));
+    g.drawEllipse(e, 2.0f);
+    juce::Path p;
+    p.addCentredArc(e.getCentreX(), e.getCentreY(), e.getWidth() * 0.5f, e.getHeight() * 0.5f, angle,
+                    0.0f, juce::MathConstants<float>::pi * 0.7f, true);
+    g.setColour(colour);
+    g.strokePath(p, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
 void drawCheckCircle(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
 {
     g.setColour(colour);

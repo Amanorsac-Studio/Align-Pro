@@ -67,6 +67,7 @@ AlignProProcessor::AlignProProcessor()
 
 AlignProProcessor::~AlignProProcessor()
 {
+    masterReference.clear();   // pending ARA name callbacks must not reach a dead processor
     SessionBus::get().removeListener(this);
     SessionBus::get().unregisterInstance(instanceId_);
     for (auto* id : { ParamIDs::amount, ParamIDs::bypass, ParamIDs::listenBefore, ParamIDs::lookaheadMs })
@@ -363,33 +364,65 @@ void AlignProProcessor::pullOwnResult()
 void AlignProProcessor::updateTrackProperties(const TrackProperties& properties)
 {
     // Host-provided name (VST3 IInfoListener: Cubase / Nuendo / Reaper; AU / AAX equivalents).
-    // Only applied while the user has not typed a name of their own.
-    if (properties.name.has_value() && properties.name->isNotEmpty() && ! userNamed_)
+    if (properties.name.has_value())
+        applyHostTrackName(*properties.name, "host");
+}
+
+void AlignProProcessor::applyHostTrackName(const juce::String& name, const juce::String& source)
+{
+    // Only applied while the user has not typed a name of their own (the bus enforces it too).
+    const auto trimmed = name.trim();
+    if (trimmed.isEmpty() || userNamed_)
+        return;
+    trackName_  = trimmed;
+    nameSource_ = source;
+    SessionBus::get().setInstanceName(instanceId_, trimmed.toStdString(), false, source.toStdString());
+}
+
+#if JucePlugin_Enable_ARA
+void AlignProProcessor::didBindToARA() noexcept
+{
+    juce::AudioProcessorARAExtension::didBindToARA();
+    // The renderer exists from now on; its regions arrive afterwards. Every name change it sees
+    // (host main thread) is forwarded to the bus on the message thread; a WeakReference guards
+    // against the processor going away first.
+    if (auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>())
     {
-        trackName_ = *properties.name;
-        SessionBus::get().setInstanceName(instanceId_, trackName_.toStdString(), false);
+        juce::WeakReference<AlignProProcessor> weak(this);
+        renderer->onHostNameChanged = [weak](juce::String name)
+        {
+            juce::MessageManager::callAsync([weak, name]
+            {
+                if (weak != nullptr)
+                    weak->applyHostTrackName(name, "ara");
+            });
+        };
+        renderer->refreshHostName(true);
     }
 }
+#endif
 
 void AlignProProcessor::setUserTrackName(const juce::String& name)
 {
     const auto trimmed = name.trim();
     if (trimmed.isEmpty())
         return;
-    trackName_ = trimmed;
-    userNamed_ = true;
+    trackName_  = trimmed;
+    userNamed_  = true;
+    nameSource_ = "user";
     SessionBus::get().setInstanceName(instanceId_, trimmed.toStdString(), true);
 }
 
 void AlignProProcessor::sessionSettingsChanged()
 {
-    // Another instance's editor may have renamed this track: keep the local mirror in step so
-    // getStateInformation persists what the user sees.
+    // Another instance's editor may have renamed this track (or an undo reverted a rename):
+    // keep the local mirror in step so getStateInformation persists what the user sees.
     auto& bus = SessionBus::get();
     const auto name = juce::String(bus.instanceName(instanceId_));
     if (name.isNotEmpty())
         trackName_ = name;
-    userNamed_ = userNamed_ || bus.isUserNamed(instanceId_);
+    userNamed_  = bus.isUserNamed(instanceId_);
+    nameSource_ = juce::String(bus.nameSource(instanceId_));
 }
 
 // ---- state ---------------------------------------------------------------------------------------
@@ -447,13 +480,38 @@ void AlignProProcessor::resetToDefaults()
     for (auto* p : getParameters())
         if (auto* wid = dynamic_cast<juce::RangedAudioParameter*>(p))
             wid->setValueNotifyingHost(wid->getDefaultValue());
-    presetName_ = "Default";
+    presetName_ = factoryPresets().front().name;
 }
 
 juce::File AlignProProcessor::presetDirectory()
 {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
                .getChildFile("AlignPro").getChildFile("Presets");
+}
+
+const std::vector<AlignProProcessor::FactoryPreset>& AlignProProcessor::factoryPresets()
+{
+    static const std::vector<FactoryPreset> presets {
+        { "Default (80 %)",                      80.0f,  true  },
+        { "Tight Punch (90 %, spectral on)",     90.0f,  true  },
+        { "Natural Multi-Mic (55 %)",            55.0f,  true  },
+        { "Maximum Coherence (100 %)",          100.0f,  true  },
+        { "Time & Polarity Only (spectral off)", 80.0f,  false },
+    };
+    return presets;
+}
+
+void AlignProProcessor::loadFactoryPreset(int index)
+{
+    const auto& presets = factoryPresets();
+    if (index < 0 || index >= (int) presets.size())
+        return;
+    const auto& fp = presets[(size_t) index];
+    if (auto* p = apvts_.getParameter(ParamIDs::amount))
+        p->setValueNotifyingHost(p->convertTo0to1(fp.amountPct));
+    if (auto* p = apvts_.getParameter(ParamIDs::spectralEnabled))
+        p->setValueNotifyingHost(fp.spectral ? 1.0f : 0.0f);
+    presetName_ = fp.name;
 }
 
 juce::StringArray AlignProProcessor::presetNames() const
@@ -540,7 +598,9 @@ void AlignProProcessor::setStateInformation(const void* data, int sizeInBytes)
     if (! state.hasType(kStateType))
         return;
 
-    presetName_ = state.getProperty("presetName", "Default").toString();
+    presetName_ = state.getProperty("presetName", factoryPresets().front().name).toString();
+    if (presetName_ == "Default")
+        presetName_ = factoryPresets().front().name;   // pre-factory-preset sessions
     if ((bool) state.getProperty("userNamed", false))
     {
         const auto saved = state.getProperty("trackName", "").toString().trim();

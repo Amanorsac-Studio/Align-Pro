@@ -69,6 +69,8 @@ public:
 
 #if JucePlugin_Enable_ARA
     juce::AudioProcessorARAExtension* getARAClientExtensions() override { return this; }
+    /// Hooks the playback renderer's host-name callback (ARA track names, see D5).
+    void didBindToARA() noexcept override;
 #endif
 
     // ---- plugin API used by the editor ---------------------------------------------------
@@ -77,6 +79,10 @@ public:
     juce::String trackName() const { return trackName_; }
     /// True when the user typed the track name (it then wins over host-provided names).
     bool isUserNamed() const { return userNamed_; }
+    /// "default" | "host" | "ara" | "user" (SessionBus::InstanceInfo::nameSource).
+    juce::String hostNameSource() const { return nameSource_; }
+    /// Host-provided name (VST3 track info or ARA); ignored once the user typed a name.
+    void applyHostTrackName(const juce::String& name, const juce::String& source);
     /// Rename typed in the UI: goes to the SessionBus (sticky) and is persisted in the state.
     void setUserTrackName(const juce::String& name);
     /// True when the host bound this instance to ARA: audio comes from the ARA audio source,
@@ -93,6 +99,11 @@ public:
     void copySlotToNext();                     ///< copy current slot into the next slot
     void resetToDefaults();
     static juce::File presetDirectory();
+    /// Built-in presets, listed before the user presets. Loading one sets only the amount and
+    /// spectral-enable parameters.
+    struct FactoryPreset { const char* name; float amountPct; bool spectral; };
+    static const std::vector<FactoryPreset>& factoryPresets();
+    void loadFactoryPreset(int index);
     juce::StringArray presetNames() const;     ///< names of the XML presets on disk
     bool savePreset(const juce::String& name);
     bool loadPreset(const juce::String& name);
@@ -129,6 +140,7 @@ private:
     int          instanceId_ = -1;
     juce::String trackName_;
     bool         userNamed_ = false;
+    juce::String nameSource_ { "default" };
 
     // ---- alignment result pushed message thread -> audio thread ---------------------------
     std::atomic<double> resultDelaySamples_ { 0.0 };
@@ -153,8 +165,9 @@ private:
     // ---- presets --------------------------------------------------------------------------
     int currentSlot_ = 0;
     std::array<juce::ValueTree, kNumPresetSlots> slots_;
-    juce::String presetName_ { "Default" };
+    juce::String presetName_ { "Default (80 %)" };
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE(AlignProProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlignProProcessor)
 };
 
