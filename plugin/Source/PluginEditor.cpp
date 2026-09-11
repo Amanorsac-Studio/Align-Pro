@@ -660,6 +660,15 @@ void AlignProEditor::startScreenshotSelfCheck(const juce::File& target)
         // gives it a user name instead.
         if (juce::SystemStats::getEnvironmentVariable("ALIGNPRO_SCREENSHOT_NAMED", {}).isNotEmpty())
             safe->processor_.setUserTrackName("Tom 1");
+        // ALIGNPRO_SCREENSHOT_UNLOCK: cosmetic-only override so a screenshot can show the actual
+        // editor instead of the license activation gate on a machine with no cached proof. Does
+        // not touch licenseClient_/isLicensed() or the audio path - purely what this frame draws.
+        if (juce::SystemStats::getEnvironmentVariable("ALIGNPRO_SCREENSHOT_UNLOCK", {}).isNotEmpty())
+        {
+            safe->manualGateOpen_ = true;   // stop the poll timer from re-hiding content_
+            safe->content_.setVisible(true);
+            safe->licenseGate_.setVisible(false);
+        }
         safe->loadDemoAnalysis();
         if (juce::SystemStats::getEnvironmentVariable("ALIGNPRO_SCREENSHOT_TOAST", {}).isNotEmpty())
             safe->toast("Reference: Kick In");
