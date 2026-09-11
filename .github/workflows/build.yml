@@ -341,7 +341,14 @@ jobs:
 
       - name: Read version
         id: version
-        run: echo "version=$(Select-String -Path CMakeLists.txt -Pattern 'project\(AlignPro VERSION ([0-9.]+)').Matches[0].Groups[1].Value" >> $env:GITHUB_OUTPUT
+        # The previous one-liner's $(...) only wrapped the Select-String call, leaving
+        # .Matches[0].Groups[1].Value dangling outside both the subexpression and the string -
+        # a syntax error PowerShell only reports at run time. Same regex package.ps1 already
+        # uses successfully (there it's a plain $version = (...) assignment, not embedded in a
+        # string), just spread over two lines instead of chained onto an interpolated string.
+        run: |
+          $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(AlignPro VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          echo "version=$version" >> $env:GITHUB_OUTPUT
 
       # No Windows Authenticode certificate exists yet (Standards/01_AMANORSAC_STUDIO_MASTER_
       # STANDARD.md section 5 lists this as a company-level P0, not done for any product yet), so
