@@ -12,7 +12,15 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force "$stage\VST3", "$stage\Standalone", "$stage\CLI" | Out-Null
 Copy-Item -Recurse "$art\VST3\AlignPro.vst3" "$stage\VST3\AlignPro.vst3"
 Copy-Item "$art\Standalone\AlignPro.exe" "$stage\Standalone\AlignPro.exe"
-Copy-Item (Join-Path $BuildDir "tools\aligncli\aligncli.exe") "$stage\CLI\aligncli.exe"
+# aligncli is a plain add_executable (not JUCE-wrapped like the plugin's own _artefacts folder
+# above, which always inserts a literal "Release" subfolder regardless of generator). A bare
+# CMake target's output path depends on the generator: no per-config subfolder for a single-config
+# one (Ninja, what scripts\build.cmd uses locally), but a $(Configuration)\ subfolder for a
+# multi-config one (the plain "cmake -B build -A x64" the CI workflow uses, no -G Ninja - see
+# .github/workflows/build.yml's Configure step comment on why). Search rather than hardcode either.
+$aligncli = Get-ChildItem -Path (Join-Path $BuildDir "tools\aligncli") -Filter "aligncli.exe" -Recurse -ErrorAction Stop | Select-Object -First 1
+if (-not $aligncli) { throw "aligncli.exe not found under $BuildDir\tools\aligncli" }
+Copy-Item $aligncli.FullName "$stage\CLI\aligncli.exe"
 Copy-Item installer\install.cmd, installer\uninstall.cmd, installer\README-INSTALL.txt $stage
 $zip = "dist\$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }

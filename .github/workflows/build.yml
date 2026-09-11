@@ -338,3 +338,21 @@ jobs:
         run: |
           & "build\tools\vst3check\vst3check_artefacts\Release\vst3check.exe" `
             "build\plugin\AlignPro_artefacts\Release\VST3\AlignPro.vst3" --stress
+
+      - name: Read version
+        id: version
+        run: echo "version=$(Select-String -Path CMakeLists.txt -Pattern 'project\(AlignPro VERSION ([0-9.]+)').Matches[0].Groups[1].Value" >> $env:GITHUB_OUTPUT
+
+      # No Windows Authenticode certificate exists yet (Standards/01_AMANORSAC_STUDIO_MASTER_
+      # STANDARD.md section 5 lists this as a company-level P0, not done for any product yet), so
+      # this is unsigned - install.cmd and the README both say so. Same "package it, upload it,
+      # never silently skip it" principle as the macOS job's unsigned fallback.
+      - name: Package
+        run: powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -BuildDir build
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlignPro-${{ steps.version.outputs.version }}-windows-UNSIGNED
+          path: dist\*.zip
+          if-no-files-found: error
