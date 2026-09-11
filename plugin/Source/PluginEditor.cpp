@@ -55,12 +55,14 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
       processor_(p),
       statusBar_(param(p.apvts(), ParamIDs::bypass)),
       control_(param(p.apvts(), ParamIDs::amount)),
-      listen_(param(p.apvts(), ParamIDs::listenBefore))
+      listen_(param(p.apvts(), ParamIDs::listenBefore)),
+      licenseGate_(p.licenseClient())
 {
     setLookAndFeel(&lookAndFeel_);
     state_.thisInstanceId = processor_.instanceId();
 
     addAndMakeVisible(content_);
+    addChildComponent(licenseGate_);   // covers the whole editor; shown/hidden in updateStatus()
     content_.setSize(kDesignWidth, kDesignHeight);
     for (auto* c : std::initializer_list<juce::Component*> { &header_, &modeTabs_, &globalCorrelation_, &trackGroups_, &alignAll_,
                                                             &viewTabs_, &waveform_, &phase_, &matrix_, &correlation_, &statusBar_,
@@ -145,6 +147,12 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
     reference_.onReferenceChosen = setReference;
     polarity_.onToggled = setPolarity;
 
+    licenseGate_.onClose = [this]
+    {
+        manualGateOpen_ = false;
+        content_.setVisible(true);
+        licenseGate_.setVisible(false);
+    };
     header_.thisTrack.onClick = [this] { promptRenameThisTrack(); };
     header_.gearButton.onClick = [this] { showSettingsMenu(); };
     header_.presetsButton.onClick = [this] { showPresetsMenu(); };
@@ -183,6 +191,8 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
 
     SessionBus::get().addListener(this);
     pullAnalysis();
+    wasLicensed_ = ! processor_.licenseClient().isLicensed();   // force updateLicenseGateVisibility() to apply once
+    updateLicenseGateVisibility();
     startTimerHz(5);
 
     // Self-check for headless environments: render the demo analysis to a PNG and quit.
@@ -212,6 +222,9 @@ void AlignProEditor::resized()
 {
     const float scale = (float) getWidth() / (float) kDesignWidth;
     content_.setTransform(juce::AffineTransform::scale(scale));
+    // Not scaled with content_: the gate must stay legible (and its text editor usable) at every
+    // window size, not shrink along with a 1536x1024-design canvas resized down to a small window.
+    licenseGate_.setBounds(getLocalBounds());
 }
 
 bool AlignProEditor::keyPressed(const juce::KeyPress& key)
@@ -320,9 +333,36 @@ void AlignProEditor::sessionSettingsChanged()
 void AlignProEditor::timerCallback()
 {
     ++ticks_;
+    updateLicenseGateVisibility();
     if (SessionBus::get().version() != lastVersion_)
         pullAnalysis();
     updateStatus();
+}
+
+void AlignProEditor::updateLicenseGateVisibility()
+{
+    if (manualGateOpen_)
+        return;   // "Manage license..." is showing the gate deliberately; onClose restores this
+
+    const bool licensed = processor_.licenseClient().isLicensed();
+    if (licensed == wasLicensed_)
+        return;   // nothing changed since the last tick: skip the child-visibility churn
+
+    content_.setVisible(licensed);
+    licenseGate_.setVisible(! licensed);
+    if (! licensed)
+        licenseGate_.refresh();
+    if (licensed && ! wasLicensed_)
+        toast("Activated.");
+    wasLicensed_ = licensed;
+}
+
+void AlignProEditor::showLicenseGateManually()
+{
+    manualGateOpen_ = true;
+    content_.setVisible(false);
+    licenseGate_.setVisible(true);
+    licenseGate_.refresh();
 }
 
 void AlignProEditor::pullInstances()
@@ -488,6 +528,8 @@ void AlignProEditor::showSettingsMenu()
     m.addItem(2, "Clear analysis (keep groups)", state_.hasAnalysis());
     m.addItem(5, "Reset session (clear analysis and all groups)", state_.hasAnalysis() || ! state_.analysis.groups.empty());
     m.addSeparator();
+    m.addItem(6, "Manage license...");
+    m.addSeparator();
     juce::PopupMenu look;
     const float lookNow = param(apvts, ParamIDs::lookaheadMs).convertFrom0to1(param(apvts, ParamIDs::lookaheadMs).getValue());
     for (int ms : { 5, 10, 20, 50, 100 })
@@ -512,6 +554,7 @@ void AlignProEditor::showSettingsMenu()
         if (r == 1) safe->loadDemoAnalysis();
         else if (r == 2) SessionBus::get().clearAnalysis();
         else if (r == 5) SessionBus::get().resetSession();
+        else if (r == 6) safe->showLicenseGateManually();
         else if (r == 3)
         {
             auto& p = param(apvts, ParamIDs::spectralEnabled);

@@ -13,8 +13,10 @@ endif()
 
 juce_add_plugin(AlignPro
     VERSION ${PROJECT_VERSION}
-    COMPANY_NAME "Drum Align"
-    PLUGIN_MANUFACTURER_CODE Dral
+    COMPANY_NAME "Amanorsac Studio"
+    # Matches the identifier registered with Apple (Security/05_AMANORSAC_MACOS_SIGNING_STANDARD.md).
+    BUNDLE_ID "com.amanorsac.alignpro"
+    PLUGIN_MANUFACTURER_CODE Amst
     PLUGIN_CODE Algn
     FORMATS ${ALIGNPRO_FORMATS}
     PRODUCT_NAME "AlignPro"
@@ -24,6 +26,14 @@ juce_add_plugin(AlignPro
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    # Required for notarisation; no effect on Windows.
+    HARDENED_RUNTIME_ENABLED TRUE
+    # The Standalone opens a real audio input for testing outside a DAW; under the hardened
+    # runtime the entitlement is required in addition to the usage text or macOS kills the
+    # process on first access instead of prompting (same pattern as SecondOut's CMakeLists.txt).
+    HARDENED_RUNTIME_OPTIONS "com.apple.security.device.audio-input"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "AlignPro's standalone app needs audio input to analyse and align microphones."
     VST3_CATEGORIES Fx Tools
     NEEDS_WEB_BROWSER FALSE
     NEEDS_CURL FALSE
@@ -49,6 +59,7 @@ target_link_libraries(AlignPro
         alignpro::dsp
         juce::juce_audio_utils
         juce::juce_dsp
+        juce::juce_cryptography   # juce::SHA256, used to verify signed license/activation proofs
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags

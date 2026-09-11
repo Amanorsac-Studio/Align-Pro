@@ -25,6 +25,7 @@ target_link_libraries(sessionbus_test PRIVATE
     juce::juce_audio_utils
     juce::juce_audio_processors
     juce::juce_dsp
+    juce::juce_cryptography   # juce::SHA256, used to verify signed license/activation proofs
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 set_target_properties(sessionbus_test PROPERTIES FOLDER "tools")
 add_test(NAME sessionbus_test COMMAND sessionbus_test)

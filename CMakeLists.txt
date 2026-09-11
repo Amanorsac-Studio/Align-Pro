@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
+
+# Must be set before project(): one universal binary for Apple Silicon and Intel, matching
+# SecondOut (Amanorsac Studio/Security/05_AMANORSAC_MACOS_SIGNING_STANDARD.md).
+if(APPLE)
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+endif()
+
 project(AlignPro VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)

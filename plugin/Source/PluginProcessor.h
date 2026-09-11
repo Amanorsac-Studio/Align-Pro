@@ -4,7 +4,14 @@
 #pragma once
 #include "SessionBus.h"
 #include "TrackProcessor.h"
+// juce_audio_processors (and the juce_core it pulls in) must come before License/LicenseClient.h:
+// LicenseCrypto.h includes <windows.h> directly, and juce_core's juce_BasicNativeHeaders.h is what
+// defines NOMINMAX / WIN32_LEAN_AND_MEAN before any Windows header is included. Getting a raw,
+// unguarded windows.h in first corrupts macros that later JUCE headers (e.g. juce_gui_extra's
+// PushNotifications.h) rely on being absent, and the build fails with unrelated-looking syntax
+// errors far away from this file.
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "License/LicenseClient.h"
 #if JucePlugin_Enable_ARA
 #include "ara/AlignProPlaybackRenderer.h"
 #endif
@@ -93,6 +100,12 @@ public:
     /// no latency is reported, and analysis reads the region content instead of the capture ring.
     bool isARAActive() const;
 
+    /// Company-wide Amanorsac licensing (see Amanorsac Studio/Security/license-integration-for-
+    /// developers.md). One client per instance, all reading/writing the same cached proof on
+    /// disk. render() applies delay/polarity/phase correction only while isLicensed() is true;
+    /// an unlicensed device passes audio through unchanged, same as BYPASS.
+    amanorsacstudio::LicenseClient& licenseClient() { return licenseClient_; }
+
     /// Starts an "Align All" on the SessionBus with this instance's engine settings.
     void alignAll();
     alignpro::EngineSettings engineSettings() const;
@@ -150,6 +163,10 @@ private:
     juce::String trackName_;
     bool         userNamed_ = false;
     juce::String nameSource_ { "default" };
+
+    // Its constructor starts an offline re-activation check and an hourly heartbeat immediately.
+    // isLicensed() (a single atomic read) is what render() checks on the audio thread.
+    amanorsacstudio::LicenseClient licenseClient_;
 
     // ---- alignment result pushed message thread -> audio thread ---------------------------
     std::atomic<double> resultDelaySamples_ { 0.0 };

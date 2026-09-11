@@ -7,6 +7,7 @@
 #include "ui/CorrelationBar.h"
 #include "ui/GlobalCorrelationPanel.h"
 #include "ui/HeaderBar.h"
+#include "ui/LicenseGate.h"
 #include "ui/MatrixView.h"
 #include "ui/PhaseCorrectionView.h"
 #include "ui/RightPanels.h"
@@ -46,6 +47,13 @@ private:
     void sessionAnalysisChanged() override;
     void sessionSettingsChanged() override;
     void timerCallback() override;
+    /// Swaps the whole editor between the license gate and the normal UI. Checked every timer
+    /// tick (cheap: one atomic read via isLicensed()) so activating - or an expiring offline
+    /// grace window - takes effect without the plugin window needing to be reopened.
+    void updateLicenseGateVisibility();
+    /// "Manage license..." from the settings menu: shows the gate (with a Close button) even
+    /// though this device is already licensed, so the key/deactivation are reachable at any time.
+    void showLicenseGateManually();
     void pullAnalysis();
     void pullInstances();
     void selectTrack(int trackId, int groupIdx);
@@ -90,6 +98,9 @@ private:
     ListenPanel listen_;
     Toast toast_;
     juce::TooltipWindow tooltips_ { &content_, 500 };
+    LicenseGate licenseGate_;
+    bool wasLicensed_ = false;
+    bool manualGateOpen_ = false;   ///< "Manage license..." is showing the gate; ignore the auto-toggle
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlignProEditor)
 };

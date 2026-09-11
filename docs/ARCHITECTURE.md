@@ -189,3 +189,43 @@ high-pass and the target did not), the cascade can reduce the residual only modu
 Implemented fix: when the coherence-weighted residual says the target lags, the engine tries advancing
 it 2, 4, 8 or 16 extra samples (within the lookahead budget) and keeps whichever candidate gives the
 best final correlation (tests/test_engine.cpp, "lagging residual phase").
+
+## D7. Licensing: Amanorsac Studio's shared license service (IMPLEMENTED)
+
+`plugin/Source/License/{LicenseClient,LicenseCrypto,LicenseKeys}.h` are ported, with only the
+constants section 8's table lists changed, from SecondOut's reference implementation of the
+company-wide Amanorsac licensing system - see
+`Amanorsac Studio/Security/AmanorsacLicenseIntegrationStandard.md` (v1.0, the authoritative,
+MUST/MUST-NOT spec; an earlier informal draft of the same protocol was used for the first pass of
+this implementation and is now superseded) for the full protocol: activation/deactivation
+endpoints, the signed-proof format, the offline grace window, and the R1-R12 requirements and A1-A12
+acceptance tests this implementation is checked against. No server changes were needed: the same
+`https://amanorsac.studio` service and P-256 signing key serve every Amanorsac product.
+
+Verified against the compiled Windows binary (2026-09-11): **A11** exactly one occurrence of the
+studio's signing-key byte sequence in `AlignPro.vst3`; **A12** the binary contains
+`amanorsac.studio` and neither `127.0.0.1` nor `localhost` - the two SecondOut 1.3.0 mistakes
+section 11 warns about. A1-A10 (the live-server activation flow) still need a real test key from
+the studio and are not yet run (macOS build/signing was this session's priority).
+
+- `AlignProProcessor` owns one `amanorsacstudio::LicenseClient`. Its constructor loads the cached
+  proof from `%LOCALAPPDATA%\Amanorsac Studio\AlignPro\` (DPAPI-encrypted on Windows), silently
+  re-activates if the cached proof is missing or expired, and re-validates hourly - all off the
+  audio thread.
+- `render()` (`PluginProcessor.cpp`) ORs `! licenseClient_.isLicensed()` into the same `bypass`
+  flag as the user's own BYPASS toggle and the host's `processBlockBypassed`: an unlicensed device
+  passes audio through delayed by the reported lookahead only, with no alignment, polarity or
+  phase correction applied and no dialog raised on the audio thread. `isLicensed()` is a single
+  atomic read, so this costs nothing measurable. The same flag gates the ARA renderer's
+  `LiveParams::bypass`.
+- `plugin/Source/ui/LicenseGate.h` is a full-panel activation screen shown instead of the normal
+  editor (`AlignProEditor::updateLicenseGateVisibility()`, polled on the existing 5 Hz timer) while
+  unlicensed, and reachable at any time via Settings -> "Manage license..." to see the current key
+  or deactivate this device.
+- **Not yet done, server/studio side** (per the standard's section 10 - no code in this repo is
+  blocked on it): AlignPro has not yet been assigned an app id / key prefix by the studio. The
+  license key placeholder here uses `ALIG-` (section 3: block 1 is the first four letters of the
+  app id, `alignpro` -> `ALIG`) provisionally; confirm the real prefix, display name, price and
+  platforms with the studio before shipping, and get AlignPro added to the catalog.
+- Remaining pre-ship verification: run acceptance tests A1-A10 against the live server with a real
+  test key from the studio (section 9), and record the report as section 10 requires.

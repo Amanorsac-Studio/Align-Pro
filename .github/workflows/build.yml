@@ -1,0 +1,334 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+# Pushing three commits in a row used to leave three full builds running at
+# once. Only the newest ref matters, so supersede the older ones.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # AlignPro consumes JUCE from an external checkout (ALIGNPRO_JUCE_DIR), not a git submodule
+  # in this repo (see docs/ARCHITECTURE.md and Amanorsac Studio/Standards/04_AMANORSAC_FOLDER_
+  # STRUCTURE.md's note that centralising SDKs is an open decision). CI fetches the same pinned
+  # release SecondOut vendors as a submodule, into a job-local path, so both products build
+  # against the identical JUCE version without this repo carrying JUCE's history.
+  JUCE_VERSION: '9.0.0'
+
+jobs:
+  macos:
+    name: macOS (signed + notarised VST3 / AU / Standalone)
+    # macOS runners cost roughly 6x Windows and 10x Linux per minute. Building a notarised Mac
+    # package on every commit burns that for nothing - notarisation only matters for something
+    # you actually ship. Releases (tags) and on-demand runs only; Windows still checks every push.
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: macos-14
+    env:
+      # Developer ID Application - signs the .vst3 / .component / .app bundles.
+      DEV_ID_APP_P12:            ${{ secrets.MAC_CERT_P12 }}
+      DEV_ID_APP_P12_PASSWORD:   ${{ secrets.MAC_CERT_PASSWORD }}
+      # Developer ID Installer - a DIFFERENT certificate, signs the .pkg.
+      DEV_ID_INST_P12:           ${{ secrets.MAC_INSTALLER_P12 }}
+      DEV_ID_INST_P12_PASSWORD:  ${{ secrets.MAC_INSTALLER_PASSWORD }}
+      APPLE_TEAM_ID:             ${{ secrets.APPLE_TEAM_ID }}
+      # App Store Connect API key, used by notarytool. Preferred over an Apple ID + app-specific
+      # password: it doesn't break when the account password changes.
+      ASC_KEY_P8:                ${{ secrets.ASC_KEY_P8 }}
+      ASC_KEY_ID:                ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID:             ${{ secrets.ASC_ISSUER_ID }}
+      # NB: the org also holds APPLE_DIST_P12 and MAS_INSTALLER_P12 (the Mac App Store pair).
+      # Deliberately not imported here - direct distribution needs the Developer ID certificates,
+      # and a second "Apple Distribution" identity in the keychain would make codesign's identity
+      # matching ambiguous (Amanorsac Studio/Security/05_AMANORSAC_MACOS_SIGNING_STANDARD.md).
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout JUCE ${{ env.JUCE_VERSION }}
+        uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: ${{ env.JUCE_VERSION }}
+          path: JUCE
+
+      # A missing secret must not quietly produce an unsigned build that looks like a release.
+      # A tag is a release and hard-fails; anything else warns loudly and labels the artefact
+      # UNSIGNED so it can't be mistaken for one.
+      - name: Require signing material
+        id: gate
+        run: |
+          missing=()
+          [ -n "$DEV_ID_APP_P12" ]           || missing+=(MAC_CERT_P12)
+          [ -n "$DEV_ID_APP_P12_PASSWORD" ]  || missing+=(MAC_CERT_PASSWORD)
+          [ -n "$DEV_ID_INST_P12" ]          || missing+=(MAC_INSTALLER_P12)
+          [ -n "$DEV_ID_INST_P12_PASSWORD" ] || missing+=(MAC_INSTALLER_PASSWORD)
+          [ -n "$APPLE_TEAM_ID" ]            || missing+=(APPLE_TEAM_ID)
+          [ -n "$ASC_KEY_P8" ]               || missing+=(ASC_KEY_P8)
+          [ -n "$ASC_KEY_ID" ]               || missing+=(ASC_KEY_ID)
+          [ -n "$ASC_ISSUER_ID" ]            || missing+=(ASC_ISSUER_ID)
+
+          if [ ${#missing[@]} -eq 0 ]; then
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+            echo "Signing and notarisation enabled."
+            exit 0
+          fi
+
+          echo "sign=false" >> "$GITHUB_OUTPUT"
+          printf 'Missing secret: %s\n' "${missing[@]}"
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::warning::Unsigned build - GitHub never exposes secrets to pull requests."
+            exit 0
+          fi
+
+          # Almost always the same cause: these are ORGANISATION secrets whose visibility is
+          # "Private repositories", and this repository is public, so GitHub hands the job empty
+          # strings. Fix by setting each secret's visibility to include this repository.
+          echo "::warning::Unsigned macOS build - the secrets above resolved empty. If they exist in the Amanorsac-Studio org, check their visibility covers THIS repository."
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "::error::Refusing to publish an unsigned build for tag ${{ github.ref_name }}."
+            exit 1
+          fi
+
+      - name: Import signing certificates
+        if: steps.gate.outputs.sign == 'true'
+        run: |
+          KEYCHAIN=build.keychain
+          KEYCHAIN_PASSWORD=$(uuidgen)
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # Keep the login keychain in the search list so Apple's intermediate certificates stay
+          # reachable while ours is the default.
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          security default-keychain -s "$KEYCHAIN"
+
+          # Decode a base64-encoded .p12 secret, and say exactly what is wrong when it isn't one.
+          # Only the shape is ever reported - length and whether it looks like PEM - never the value.
+          decode_p12 () {
+            raw="$1"; out="$2"; name="$3"
+            stripped=$(printf '%s' "$raw" | tr -d '[:space:]')
+
+            if [ -z "$stripped" ]; then
+              echo "::error::$name is empty."
+              return 1
+            fi
+
+            case "$stripped" in
+              -----BEGIN*)
+                echo "::error::$name holds PEM text (it starts with -----BEGIN), but a base64-encoded .p12 is required. Regenerate it with:  base64 -i developerID_xxx.p12 | pbcopy"
+                return 1 ;;
+            esac
+
+            if ! printf '%s' "$stripped" | base64 --decode > "$out" 2>/dev/null || [ ! -s "$out" ]; then
+              echo "::error::$name is not valid base64 (${#stripped} characters after whitespace was stripped). It should be the output of:  base64 -i developerID_xxx.p12"
+              return 1
+            fi
+
+            # PKCS#12 is DER, so byte one is always an ASN.1 SEQUENCE tag (0x30).
+            if [ "$(head -c 1 "$out" | xxd -p)" != "30" ]; then
+              echo "::error::$name decoded, but the result is not a PKCS#12 archive. It is probably a .cer or .pem - those hold only the certificate, with no private key, and cannot sign."
+              return 1
+            fi
+
+            echo "  $name: decoded OK ($(wc -c < "$out" | tr -d ' ') bytes)"
+          }
+
+          echo "Checking certificate secrets:"
+          decode_p12 "$DEV_ID_APP_P12"  app.p12       MAC_CERT_P12
+          decode_p12 "$DEV_ID_INST_P12" installer.p12 MAC_INSTALLER_P12
+
+          # Trim surrounding whitespace: pasting a password into the secrets form very easily
+          # carries a trailing newline, and "wrong password" is expensive to debug through CI.
+          trim () { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+          APP_PW=$(trim "$DEV_ID_APP_P12_PASSWORD")
+          INST_PW=$(trim "$DEV_ID_INST_P12_PASSWORD")
+
+          # "MAC verification failed during PKCS12 import (wrong password?)" is usually NOT the
+          # password - macOS only accepts a SHA-1 integrity MAC, while OpenSSL 3 writes SHA-256
+          # by default. Rebuild with: openssl pkcs12 -export -legacy -macalg sha1 ...
+          security import app.p12       -k "$KEYCHAIN" -P "$APP_PW"  -T /usr/bin/codesign -T /usr/bin/productsign
+          security import installer.p12 -k "$KEYCHAIN" -P "$INST_PW" -T /usr/bin/codesign -T /usr/bin/productsign
+          rm -f app.p12 installer.p12
+
+          # Without this, codesign blocks on a GUI prompt and the job hangs.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+
+          echo "Identities available to this build:"
+          security find-identity -v | sed 's/^/  /'
+
+      - name: Configure
+        run: |
+          # First macOS pass: skip the dev-only console tools (aligncli/benchengine/vst3check/
+          # sessionbus_test) - none have been built on macOS before, and none ship to customers.
+          # The DSP test suite (pure C++17, no JUCE) still runs; it is the real correctness gate.
+          COMMON_ARGS=(
+            -DALIGNPRO_JUCE_DIR="$GITHUB_WORKSPACE/JUCE"
+            -DALIGNPRO_BUILD_TOOLS=OFF
+            -DALIGNPRO_BUILD_TESTS=ON
+          )
+          if [ "${{ steps.gate.outputs.sign }}" = "true" ]; then
+            # Let Xcode sign at build time: JUCE has already generated the hardened-runtime
+            # entitlements (including audio-input), and Xcode applies them. Signing the bundles
+            # by hand afterwards would mean reproducing that entitlements wiring correctly.
+            cmake -S . -B build -G Xcode "${COMMON_ARGS[@]}" \
+              -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_STYLE=Manual \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="Developer ID Application" \
+              -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+              -DCMAKE_XCODE_ATTRIBUTE_OTHER_CODE_SIGN_FLAGS="--timestamp" \
+              -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
+          else
+            cmake -S . -B build -G Xcode "${COMMON_ARGS[@]}" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release --target AlignPro_VST3 AlignPro_AU AlignPro_Standalone
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Read version
+        id: version
+        run: echo "version=$(sed -n 's/^project(AlignPro VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> "$GITHUB_OUTPUT"
+
+      # Trust but verify: a build can succeed with signing silently skipped.
+      - name: Verify bundle signatures
+        if: steps.gate.outputs.sign == 'true'
+        run: |
+          ART=build/plugin/AlignPro_artefacts/Release
+          for bundle in "$ART/VST3/AlignPro.vst3" "$ART/AU/AlignPro.component" "$ART/Standalone/AlignPro.app"; do
+            echo "== $bundle"
+            codesign --verify --deep --strict --verbose=2 "$bundle"
+            codesign --display --verbose=2 --entitlements - "$bundle" 2>&1 | sed 's/^/  /'
+            codesign --display --verbose=2 "$bundle" 2>&1 | grep -q "flags=.*runtime" \
+              || { echo "::error::$bundle is not signed with the hardened runtime - notarisation would reject it."; exit 1; }
+
+            # A secure timestamp is mandatory for notarisation.
+            codesign --display --verbose=4 "$bundle" 2>&1 | grep -q "^Timestamp=" \
+              || { echo "::error::$bundle has no secure timestamp - notarisation would reject it."; exit 1; }
+
+            # get-task-allow is a debug entitlement; Apple refuses anything carrying it.
+            if codesign --display --entitlements - --xml "$bundle" 2>/dev/null | grep -q "get-task-allow"; then
+              echo "::error::$bundle carries com.apple.security.get-task-allow - notarisation would reject it."
+              exit 1
+            fi
+          done
+
+      - name: Assemble installer package
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          ART=build/plugin/AlignPro_artefacts/Release
+          ROOT=pkgroot
+
+          mkdir -p "$ROOT/Library/Audio/Plug-Ins/VST3" "$ROOT/Library/Audio/Plug-Ins/Components" "$ROOT/Applications"
+          cp -R "$ART/VST3/AlignPro.vst3"      "$ROOT/Library/Audio/Plug-Ins/VST3/"
+          cp -R "$ART/AU/AlignPro.component"   "$ROOT/Library/Audio/Plug-Ins/Components/"
+          cp -R "$ART/Standalone/AlignPro.app" "$ROOT/Applications/"
+
+          pkgbuild --root "$ROOT" \
+                   --identifier com.amanorsac.alignpro.installer \
+                   --version "$VERSION" \
+                   --install-location / \
+                   "AlignPro-$VERSION-unsigned.pkg"
+
+      - name: Sign, notarise and staple the installer
+        if: steps.gate.outputs.sign == 'true'
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          PKG="AlignPro-$VERSION-macOS.pkg"
+
+          productsign --sign "Developer ID Installer" "AlignPro-$VERSION-unsigned.pkg" "$PKG"
+          rm -f "AlignPro-$VERSION-unsigned.pkg"
+          pkgutil --check-signature "$PKG"
+
+          # The .p8 may have been stored either base64-encoded or as the raw PEM text; accept both.
+          printf '%s' "$ASC_KEY_P8" | base64 --decode > asc.p8 2>/dev/null || true
+          if ! grep -q "BEGIN PRIVATE KEY" asc.p8 2>/dev/null; then
+            printf '%s' "$ASC_KEY_P8" > asc.p8
+          fi
+          grep -q "BEGIN PRIVATE KEY" asc.p8 \
+            || { echo "::error::ASC_KEY_P8 is neither base64-encoded nor a raw .p8 private key."; rm -f asc.p8; exit 1; }
+
+          trap 'rm -f asc.p8' EXIT
+
+          # --wait exits 0 even when Apple returns "Invalid". Capture the submission id and, on
+          # anything other than Accepted, print Apple's own per-file log.
+          set +e
+          RESULT=$(xcrun notarytool submit "$PKG" \
+                     --key asc.p8 --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" \
+                     --wait --timeout 30m --output-format json)
+          set -e
+          echo "$RESULT"
+
+          SUBMISSION_ID=$(printf '%s' "$RESULT" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)
+          STATUS=$(printf '%s' "$RESULT" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)
+
+          if [ "$STATUS" != "Accepted" ]; then
+            echo "::error::Apple returned notarisation status '$STATUS'. Its log follows."
+            if [ -n "$SUBMISSION_ID" ]; then
+              xcrun notarytool log "$SUBMISSION_ID" \
+                --key asc.p8 --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" || true
+            fi
+            exit 1
+          fi
+
+          xcrun stapler staple "$PKG"
+          xcrun stapler validate "$PKG"
+          spctl --assess -vv --type install "$PKG"
+
+      - name: Name the unsigned package honestly
+        if: steps.gate.outputs.sign != 'true'
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          mv "AlignPro-$VERSION-unsigned.pkg" "AlignPro-$VERSION-macOS-UNSIGNED.pkg"
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlignPro-${{ steps.version.outputs.version }}-macOS
+          path: AlignPro-*.pkg
+          if-no-files-found: error
+
+      - name: Clean up keychain
+        if: always() && steps.gate.outputs.sign == 'true'
+        run: security delete-keychain build.keychain || true
+
+  windows:
+    name: Windows (build + full test/stress suite)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout JUCE ${{ env.JUCE_VERSION }}
+        uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: ${{ env.JUCE_VERSION }}
+          path: JUCE
+
+      - name: Configure
+        # No explicit generator: the runner image's Visual Studio version changes over time, and
+        # CMake defaults to the newest one installed. ARA is not wired into CI (Amanorsac Studio
+        # has no redistribution decision for the ARA SDK yet); the non-ARA path is what every
+        # non-ARA host loads regardless, so it is the meaningful thing to gate on here.
+        run: cmake -S . -B build -A x64 -DALIGNPRO_JUCE_DIR="$env:GITHUB_WORKSPACE\JUCE"
+
+      - name: Build
+        run: cmake --build build --config Release --target AlignPro_VST3 AlignPro_Standalone vst3check sessionbus_test aligncli benchengine
+
+      - name: Unit / stress tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Host stress test (vst3check --stress)
+        run: |
+          & "build\tools\vst3check\vst3check_artefacts\Release\vst3check.exe" `
+            "build\plugin\AlignPro_artefacts\Release\VST3\AlignPro.vst3" --stress
