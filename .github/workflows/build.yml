@@ -191,7 +191,11 @@ jobs:
           fi
 
       - name: Build
-        run: cmake --build build --config Release --target AlignPro_VST3 AlignPro_AU AlignPro_Standalone
+        # No --target restriction: build everything the Configure step enabled (the plugin
+        # formats AND the test_* executables from ALIGNPRO_BUILD_TESTS=ON). An earlier version
+        # of this step listed only the plugin targets, so ctest below found the DSP test suite
+        # missing and reported it "Not Run" - not a code failure, a workflow one.
+        run: cmake --build build --config Release
 
       - name: Unit tests
         run: ctest --test-dir build -C Release --output-on-failure
@@ -323,7 +327,9 @@ jobs:
         run: cmake -S . -B build -A x64 -DALIGNPRO_JUCE_DIR="$env:GITHUB_WORKSPACE\JUCE"
 
       - name: Build
-        run: cmake --build build --config Release --target AlignPro_VST3 AlignPro_Standalone vst3check sessionbus_test aligncli benchengine
+        # No --target restriction, same reasoning as the macOS job above: build everything the
+        # Configure step enabled, so the DSP test_* executables actually exist for ctest.
+        run: cmake --build build --config Release
 
       - name: Unit / stress tests
         run: ctest --test-dir build -C Release --output-on-failure
