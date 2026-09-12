@@ -191,7 +191,10 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
 
     SessionBus::get().addListener(this);
     pullAnalysis();
-    wasLicensed_ = ! processor_.licenseClient().isLicensed();   // force updateLicenseGateVisibility() to apply once
+    // Deliberately wrong (matching updateLicenseGateVisibility()'s own "licensed" computation,
+    // negated) so the first call below is guaranteed to apply rather than see licensed==wasLicensed_
+    // and skip as a no-op.
+    wasLicensed_ = ! (ALIGNPRO_FORCE_LICENSED || processor_.licenseClient().isLicensed());
     updateLicenseGateVisibility();
     startTimerHz(5);
 
@@ -216,6 +219,13 @@ AlignProEditor::~AlignProEditor()
 void AlignProEditor::paint(juce::Graphics& g)
 {
     g.fillAll(background);
+#if ALIGNPRO_FORCE_LICENSED
+    // Unmistakable even in a screenshot with the product name/filename cropped out.
+    g.setColour(red.withAlpha(0.9f));
+    g.setFont(theme::font(11.0f, true));
+    g.drawText("TEST BUILD - LICENSE ENFORCEMENT DISABLED - DO NOT DISTRIBUTE",
+              getLocalBounds().removeFromBottom(18), juce::Justification::centred);
+#endif
 }
 
 void AlignProEditor::resized()
@@ -344,7 +354,9 @@ void AlignProEditor::updateLicenseGateVisibility()
     if (manualGateOpen_)
         return;   // "Manage license..." is showing the gate deliberately; onClose restores this
 
-    const bool licensed = processor_.licenseClient().isLicensed();
+    // ALIGNPRO_FORCE_LICENSED: compile-time 0/1 constant (ALIGNPRO_TEST_BUILD_NO_LICENSE,
+    // plugin/CMakeLists.txt) - never true in a normal build, so this reduces to the line below.
+    const bool licensed = ALIGNPRO_FORCE_LICENSED || processor_.licenseClient().isLicensed();
     if (licensed == wasLicensed_)
         return;   // nothing changed since the last tick: skip the child-visibility churn
 

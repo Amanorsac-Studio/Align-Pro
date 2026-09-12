@@ -11,15 +11,30 @@ if(ALIGNPRO_ARA_SDK_DIR AND EXISTS "${ALIGNPRO_ARA_SDK_DIR}")
     message(STATUS "AlignPro: ARA2 enabled (${ALIGNPRO_ARA_SDK_DIR})")
 endif()
 
+# Local pre-catalog testing (ALIGNPRO_TEST_BUILD_NO_LICENSE, see root CMakeLists.txt): a distinct
+# PLUGIN_CODE/BUNDLE_ID/PRODUCT_NAME so this build gets its own VST3/AU identity, installs
+# alongside a real AlignPro without colliding, and can never be mistaken for the shipping product
+# in a DAW's plugin list.
+if(ALIGNPRO_TEST_BUILD_NO_LICENSE)
+    set(ALIGNPRO_PRODUCT_NAME "AlignPro TestBuild Unlicensed")
+    set(ALIGNPRO_BUNDLE_ID "com.amanorsac.alignpro.testbuild")
+    set(ALIGNPRO_PLUGIN_CODE Algt)
+    message(WARNING "AlignPro: TEST BUILD with license enforcement DISABLED - local use only, never distribute")
+else()
+    set(ALIGNPRO_PRODUCT_NAME "AlignPro")
+    set(ALIGNPRO_BUNDLE_ID "com.amanorsac.alignpro")
+    set(ALIGNPRO_PLUGIN_CODE Algn)
+endif()
+
 juce_add_plugin(AlignPro
     VERSION ${PROJECT_VERSION}
     COMPANY_NAME "Amanorsac Studio"
     # Matches the identifier registered with Apple (Security/05_AMANORSAC_MACOS_SIGNING_STANDARD.md).
-    BUNDLE_ID "com.amanorsac.alignpro"
+    BUNDLE_ID "${ALIGNPRO_BUNDLE_ID}"
     PLUGIN_MANUFACTURER_CODE Amst
-    PLUGIN_CODE Algn
+    PLUGIN_CODE ${ALIGNPRO_PLUGIN_CODE}
     FORMATS ${ALIGNPRO_FORMATS}
-    PRODUCT_NAME "AlignPro"
+    PRODUCT_NAME "${ALIGNPRO_PRODUCT_NAME}"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -48,11 +63,21 @@ endif()
 target_sources(AlignPro PRIVATE ${ALIGNPRO_PLUGIN_SOURCES})
 target_include_directories(AlignPro PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
 
+if(ALIGNPRO_TEST_BUILD_NO_LICENSE)
+    set(ALIGNPRO_FORCE_LICENSED_VALUE 1)
+else()
+    set(ALIGNPRO_FORCE_LICENSED_VALUE 0)
+endif()
+
 target_compile_definitions(AlignPro PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    # Always defined (0 or 1) so call sites use a plain #if, not #ifdef. See PluginProcessor.cpp
+    # (render()) and PluginEditor.cpp (updateLicenseGateVisibility()) for the two places this is
+    # read; LicenseClient/LicenseCrypto/LicenseKeys themselves are never touched by this flag.
+    ALIGNPRO_FORCE_LICENSED=${ALIGNPRO_FORCE_LICENSED_VALUE})
 
 target_link_libraries(AlignPro
     PRIVATE

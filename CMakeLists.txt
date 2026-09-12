@@ -17,6 +17,12 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 option(ALIGNPRO_BUILD_PLUGIN "Build the JUCE plugin (VST3 + Standalone)" ON)
 option(ALIGNPRO_BUILD_TESTS  "Build the unit/acceptance tests"            ON)
 option(ALIGNPRO_BUILD_TOOLS  "Build the aligncli console harness"         ON)
+# Local pre-catalog testing only: AlignPro has no app id in the Amanorsac license server's
+# catalog yet (Security/AmanorsacLicenseIntegrationStandard.md section 10), so no real key can be
+# issued. This forces isLicensed() true at compile time instead of touching the real license
+# client, and renames the product so a build like this is never mistaken for a shippable one -
+# see plugin/CMakeLists.txt. Default OFF; CI never sets it.
+option(ALIGNPRO_TEST_BUILD_NO_LICENSE "Force-licensed local test build - never distribute" OFF)
 set(ALIGNPRO_JUCE_DIR "C:/JUCE" CACHE PATH "Path to a JUCE 8/9 checkout")
 set(ALIGNPRO_ARA_SDK_DIR "" CACHE PATH "Optional path to the ARA SDK (enables ARA2 build)")
 

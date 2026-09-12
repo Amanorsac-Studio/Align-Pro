@@ -174,7 +174,7 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
         {
             AlignProPlaybackRenderer::LiveParams p;
             p.bypass               = forceBypass || pBypass_->load() > 0.5f || pListenBefore_->load() > 0.5f
-                                    || ! licenseClient_.isLicensed();
+                                    || (! ALIGNPRO_FORCE_LICENSED && ! licenseClient_.isLicensed());
             p.delayOverrideSamples = (double) pDelayOverrideMs_->load() * 0.001 * sampleRate_;
             p.polarityInvert       = pPolarityInvert_->load() > 0.5f;
             p.amount               = pSpectralEnabled_->load() > 0.5f ? pAmount_->load() * 0.01f : 0.0f;
@@ -206,12 +206,14 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
     }
 
     // ---- parameters -> render settings --------------------------------------------------------
-    // Licensing (Amanorsac Studio/Security/license-integration-for-developers.md): an unlicensed
+    // Licensing (Amanorsac Studio/Security/AmanorsacLicenseIntegrationStandard.md): an unlicensed
     // device folds into the same "bypass" path as the user's own BYPASS toggle - audio passes
     // through delayed by the reported lookahead only, no alignment/polarity/phase correction, no
     // dialog on the audio thread. isLicensed() is a single atomic read (see LicenseClient.h).
+    // ALIGNPRO_FORCE_LICENSED (ALIGNPRO_TEST_BUILD_NO_LICENSE, plugin/CMakeLists.txt) is a
+    // compile-time 0/1 constant, so this whole term is dead-code-eliminated in a normal build.
     const bool bypass = forceBypass || pBypass_->load() > 0.5f || pListenBefore_->load() > 0.5f
-                       || ! licenseClient_.isLicensed();
+                       || (! ALIGNPRO_FORCE_LICENSED && ! licenseClient_.isLicensed());
     lookaheadSamples_ = (int) std::lround(pLookaheadMs_->load() * 0.001 * sampleRate_);
     double delay = (double) lookaheadSamples_;
     bool polarity = false;
