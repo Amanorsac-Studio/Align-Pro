@@ -16,6 +16,8 @@ target_include_directories(sessionbus_test PRIVATE ${ALIGNPRO_PLUGIN_SRC} ${CMAK
 target_compile_definitions(sessionbus_test PRIVATE
     JucePlugin_Name="AlignPro"
     JucePlugin_Enable_ARA=0
+    # Real license enforcement: the stress test is never the force-licensed test build.
+    ALIGNPRO_FORCE_LICENSED=0
     JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
