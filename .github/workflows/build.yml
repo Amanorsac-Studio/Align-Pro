@@ -20,6 +20,9 @@ env:
   # release SecondOut vendors as a submodule, into a job-local path, so both products build
   # against the identical JUCE version without this repo carrying JUCE's history.
   JUCE_VERSION: '9.0.0'
+  # ARA SDK (Celemony, Apache 2.0). Only headers compile into the plugin; nothing from the SDK is
+  # redistributed. Must match the local checkout at 'C:/Amanorsac Studio/ARA_SDK' (2.3.0).
+  ARA_SDK_VERSION: 'releases/2.3.0'
 
 jobs:
   macos:
@@ -56,6 +59,14 @@ jobs:
           repository: juce-framework/JUCE
           ref: ${{ env.JUCE_VERSION }}
           path: JUCE
+
+      - name: Checkout ARA SDK ${{ env.ARA_SDK_VERSION }}
+        uses: actions/checkout@v4
+        with:
+          repository: Celemony/ARA_SDK
+          ref: ${{ env.ARA_SDK_VERSION }}
+          path: ARA_SDK
+          submodules: true
 
       # A missing secret must not quietly produce an unsigned build that looks like a release.
       # A tag is a release and hard-fails; anything else warns loudly and labels the artefact
@@ -172,6 +183,7 @@ jobs:
           # The DSP test suite (pure C++17, no JUCE) still runs; it is the real correctness gate.
           COMMON_ARGS=(
             -DALIGNPRO_JUCE_DIR="$GITHUB_WORKSPACE/JUCE"
+            -DALIGNPRO_ARA_SDK_DIR="$GITHUB_WORKSPACE/ARA_SDK"
             -DALIGNPRO_BUILD_TOOLS=OFF
             -DALIGNPRO_BUILD_TESTS=ON
           )
@@ -319,12 +331,19 @@ jobs:
           ref: ${{ env.JUCE_VERSION }}
           path: JUCE
 
+      - name: Checkout ARA SDK ${{ env.ARA_SDK_VERSION }}
+        uses: actions/checkout@v4
+        with:
+          repository: Celemony/ARA_SDK
+          ref: ${{ env.ARA_SDK_VERSION }}
+          path: ARA_SDK
+          submodules: true
+
       - name: Configure
         # No explicit generator: the runner image's Visual Studio version changes over time, and
-        # CMake defaults to the newest one installed. ARA is not wired into CI (Amanorsac Studio
-        # has no redistribution decision for the ARA SDK yet); the non-ARA path is what every
-        # non-ARA host loads regardless, so it is the meaningful thing to gate on here.
-        run: cmake -S . -B build -A x64 -DALIGNPRO_JUCE_DIR="$env:GITHUB_WORKSPACE\JUCE"
+        # CMake defaults to the newest one installed. ARA is the headline feature, so the shipped
+        # binary must be the ARA build (a wrong SDK path is a configure error, never a silent drop).
+        run: cmake -S . -B build -A x64 -DALIGNPRO_JUCE_DIR="$env:GITHUB_WORKSPACE\JUCE" -DALIGNPRO_ARA_SDK_DIR="$env:GITHUB_WORKSPACE\ARA_SDK"
 
       - name: Build
         # No --target restriction, same reasoning as the macOS job above: build everything the

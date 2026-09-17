@@ -44,7 +44,7 @@ local builds are unsigned unless you import the Developer ID certificates yourse
 
 `-DALIGNPRO_BUILD_PLUGIN=OFF` (DSP + tests only), `-DALIGNPRO_JUCE_DIR=<path>` (a JUCE 8/9
 checkout; CI fetches JUCE 9.0.0 fresh rather than vendoring it), `-DALIGNPRO_ARA_SDK_DIR=<path>`
-(enables ARA2 - not yet wired into CI), `-DALIGNPRO_BUILD_TOOLS=OFF` (skip the dev console tools:
+(enables ARA2; CI fetches Celemony/ARA_SDK 2.3.0 and always builds with it, a wrong path is a configure error), `-DALIGNPRO_BUILD_TOOLS=OFF` (skip the dev console tools:
 `aligncli`, `benchengine`, and, on the plugin build, `vst3check` / `sessionbus_test`).
 
 ## Licensing
