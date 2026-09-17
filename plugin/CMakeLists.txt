@@ -5,10 +5,16 @@ if(APPLE)
 endif()
 
 set(ALIGNPRO_ARA_ARGS)
-if(ALIGNPRO_ARA_SDK_DIR AND EXISTS "${ALIGNPRO_ARA_SDK_DIR}")
+if(ALIGNPRO_ARA_SDK_DIR)
+    if(NOT EXISTS "${ALIGNPRO_ARA_SDK_DIR}/ARA_API/ARAInterface.h")
+        message(FATAL_ERROR "AlignPro: ALIGNPRO_ARA_SDK_DIR=${ALIGNPRO_ARA_SDK_DIR} is not an ARA SDK checkout "
+                            "(ARA_API/ARAInterface.h missing). Fix the path or pass an empty value to build without ARA.")
+    endif()
     juce_set_ara_sdk_path("${ALIGNPRO_ARA_SDK_DIR}")
     set(ALIGNPRO_ARA_ARGS IS_ARA_EFFECT TRUE)
     message(STATUS "AlignPro: ARA2 enabled (${ALIGNPRO_ARA_SDK_DIR})")
+else()
+    message(STATUS "AlignPro: ARA2 disabled (ALIGNPRO_ARA_SDK_DIR not set)")
 endif()
 
 # Local pre-catalog testing (ALIGNPRO_TEST_BUILD_NO_LICENSE, see root CMakeLists.txt): a distinct

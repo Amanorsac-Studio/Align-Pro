@@ -90,7 +90,8 @@ phase. Phase-only, so no magnitude change and no pre-ringing.**
 
 ## D5. ARA2: capture-free, zero-latency playback renderer (IMPLEMENTED, Agent E)
 
-Build: `cmake -S . -B build\ara -G Ninja -DCMAKE_BUILD_TYPE=Release -DALIGNPRO_ARA_SDK_DIR=C:/ARA_SDK`
+Build: `cmake -S . -B build\ara -G Ninja -DCMAKE_BUILD_TYPE=Release -DALIGNPRO_ARA_SDK_DIR="C:/Amanorsac Studio/ARA_SDK"`
+(the SDK lives beside the products folder; a wrong path is now a configure error, never a silent non-ARA build)
 (ARA SDK 2.3.0, `Celemony/ARA_SDK` `main` with the `ARA_API` / `ARA_Library` submodules at
 `releases/2.3.0`). CMake adds `IS_ARA_EFFECT TRUE` to `juce_add_plugin` (JUCE derives
 `ARA_FACTORY_ID` = `<bundle id>.arafactory.<version>` and `ARA_DOCUMENT_ARCHIVE_ID` =
