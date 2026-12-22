@@ -369,16 +369,21 @@ jobs:
           $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(AlignPro VERSION ([0-9.]+)').Matches[0].Groups[1].Value
           echo "version=$version" >> $env:GITHUB_OUTPUT
 
-      # No Windows Authenticode certificate exists yet (Standards/01_AMANORSAC_STUDIO_MASTER_
-      # STANDARD.md section 5 lists this as a company-level P0, not done for any product yet), so
-      # this is unsigned - install.cmd and the README both say so. Same "package it, upload it,
-      # never silently skip it" principle as the macOS job's unsigned fallback.
-      - name: Package
-        run: powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -BuildDir build
+      # No Windows Authenticode certificate exists yet (company-level P0 in Standards/01), so the
+      # installer is unsigned and the artifact name says so. The file name itself is fixed by the
+      # packaging standard (P28).
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          if (-not (Test-Path $iscc)) { Write-Output "::error::Inno Setup not found after install."; exit 1 }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DBuildDir=..\build" installer\AlignPro.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
           name: AlignPro-${{ steps.version.outputs.version }}-windows-UNSIGNED
-          path: dist\*.zip
+          path: dist\AlignPro-*-Windows.exe
           if-no-files-found: error

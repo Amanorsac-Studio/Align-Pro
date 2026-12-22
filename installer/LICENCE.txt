@@ -1,0 +1,39 @@
+Align Pro - Licence, activation and privacy
+Amanorsac Studio
+
+THE AGREEMENT
+This software is licensed, not sold. Your use of it is governed by the
+Amanorsac Studio End User Licence Agreement, published in full at:
+
+    amanorsac.studio/legal
+
+Installing Align Pro means you accept those terms. The published agreement
+is the authoritative version. This page is a summary.
+
+THIS PRODUCT NEEDS A LICENCE KEY
+Align Pro asks for a licence key the first time you open it. The key is in
+your account:
+
+    amanorsac.studio/my-apps
+
+One key activates two computers. To move it, use "Deactivate this device"
+in the plug-in.
+
+Without a key the plug-in opens and passes audio, but applies no alignment.
+
+WHAT IT SENDS
+To activate, Align Pro sends amanorsac.studio your licence key, this
+computer's name and a random identifier generated on this computer. It
+repeats the check about once an hour while open, and works for 30 days
+without an internet connection. Audio is never sent.
+
+    amanorsac.studio/privacy
+
+ADMINISTRATOR RIGHTS
+Windows asks for permission once. It is needed to write the plug-in to the
+folder that DAWs scan:
+
+    C:\Program Files\Common Files\VST3\
+
+SUPPORT
+hello@amanorsac.studio
