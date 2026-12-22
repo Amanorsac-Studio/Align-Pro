@@ -88,7 +88,7 @@ private:
     juce::Label valueBox_;
     IconButton down_ { IconButton::Icon::ChevronLeft };
     IconButton up_ { IconButton::Icon::ChevronRight };
-    juce::TextButton units_ { "ms" }, polarity_ { "Flip polarity" }, reference_ { "Use as reference" };
+    juce::TextButton units_ { "ms" }, polarity_ { "Polarity: normal" }, reference_ { "Set as reference" };
 };
 
 /// Small transient message above the bottom row ("Reference: Kick In").

@@ -668,10 +668,10 @@ const std::vector<AlignProProcessor::FactoryPreset>& AlignProProcessor::factoryP
 {
     static const std::vector<FactoryPreset> presets {
         { "Default (80 %)",                      80.0f,  true  },
-        { "Tight Punch (90 %, spectral on)",     90.0f,  true  },
-        { "Natural Multi-Mic (55 %)",            55.0f,  true  },
-        { "Maximum Coherence (100 %)",          100.0f,  true  },
-        { "Time & Polarity Only (spectral off)", 80.0f,  false },
+        { "Phase correction 90 %",     90.0f,  true  },
+        { "Phase correction 55 %",            55.0f,  true  },
+        { "Phase correction 100 %",          100.0f,  true  },
+        { "Time and polarity only", 80.0f,  false },
     };
     return presets;
 }

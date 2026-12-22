@@ -59,20 +59,19 @@ public:
 
         g.setFont(theme::font(15.0f));
         g.setColour(theme::textDim);
-        g.drawText("Enter the license key from your Amanorsac Studio purchase to unlock this device.",
+        g.drawText("Enter the license key.",
                    card.withY(card.getY() + kTitleH + kGap).withHeight(kSubtitleH), juce::Justification::centred);
 
         auto footer = getLocalBounds().reduced(80, 0);
         g.setFont(theme::font(12.0f));
         g.setColour(theme::textFaint);
-        g.drawText("One license activates a limited number of devices at once - deactivate an old machine "
-                   "from within the plugin (below) if you need to move it.",
+        g.drawText("The number of active devices per license is limited. Deactivate a device to move the license.",
                    footer.withY(getHeight() - 96).withHeight(48), juce::Justification::centred);
 
         if (client_.getLicenseKey().isNotEmpty()) {
             g.setFont(theme::font(11.0f));
             g.setColour(theme::textFaint);
-            g.drawText("Currently on this device: " + client_.getLicenseKey(),
+            g.drawText("License key on this device: " + client_.getLicenseKey(),
                        footer.withY(getHeight() - 44).withHeight(20), juce::Justification::centred);
         }
     }

@@ -456,7 +456,7 @@ void SessionBus::publish(alignpro::SessionAnalysis analysis, bool fromAnalysis, 
         {
             const int groups = (int) analysis_.groups.size();
             status_ = analysis_.tracks.empty() ? juce::String("No captures yet / Play 10 s of audio through every instance, then ALIGN ALL")
-                    : groups == 0             ? juce::String("Analysis complete / No related mics found")
+                    : groups == 0             ? juce::String("Analysis complete / No groups found")
                                               : juce::String("Alignment complete");
         }
         ++version_;
@@ -1065,7 +1065,7 @@ void SessionBus::setDelayOverride(int trackId, double ms)
     if (analysing_.load())
         return;   // the running analysis would overwrite the edit
     auto a = getAnalysis();
-    pushUndo("delay override");
+    pushUndo("delay change");
     for (auto& t : a.tracks)
         if (t.trackId == trackId)
         {

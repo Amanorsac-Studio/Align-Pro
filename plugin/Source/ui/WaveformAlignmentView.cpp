@@ -8,8 +8,8 @@ using namespace theme;
 
 namespace {
 const char* const kInfo =
-    "WAVEFORMS\nThe loudest hit of the selected group, one lane per mic. Grey is the recording, blue is the "
-    "aligned mic. When the mics are aligned, the blue hits start together at the line marked 0.";
+    "WAVEFORMS\nStrongest transient of the selected group, one lane per track. Grey: before. Blue: after. "
+    "0 ms is the transient of the reference.";
 }
 
 void drawBeforeAfterLegend(juce::Graphics& g, juce::Rectangle<int> row)
@@ -109,8 +109,8 @@ WaveformAlignmentView::WaveformAlignmentView(const UiState& state)
     zoom1_.setToggleState(true, juce::dontSendNotification);
     zoom1_.onClick = [this] { setZoomed(false); };
     zoom4_.onClick = [this] { setZoomed(true); };
-    zoom1_.setTooltip("Zoom x1: +/-20 ms around the transient");
-    zoom4_.setTooltip("Zoom x4: +/-5 ms around the transient - shows sub-millisecond offsets");
+    zoom1_.setTooltip("Range: +/-20 ms");
+    zoom4_.setTooltip("Range: +/-5 ms");
 }
 
 void WaveformAlignmentView::setZoomed(bool z)
@@ -162,14 +162,14 @@ void WaveformAlignmentView::paintContent(juce::Graphics& g, juce::Rectangle<int>
     if (grp == nullptr || grp->trackIds.empty())
     {
         drawPlaceholder(g, area, state_.selectedTrackId >= 0 && grp == nullptr
-                                     ? state_.trackName(state_.selectedTrackId) + " is not in a group, so there is nothing to line it up with"
-                                     : juce::String("Select a group on the left"));
+                                     ? state_.trackName(state_.selectedTrackId) + ": not grouped"
+                                     : juce::String("Select a group"));
         return;
     }
     if (std::none_of(grp->trackIds.begin(), grp->trackIds.end(), [this](int id)
                      { const auto* t = state_.track(id); return t != nullptr && ! t->waveformBefore.empty(); }))
     {
-        drawPlaceholder(g, area, "The alignment was restored with your project. Press ALIGN ALL to draw the waveforms again.");
+        drawPlaceholder(g, area, "Alignment loaded from project. Waveforms are not stored. Press ALIGN ALL to display them.");
         return;
     }
 
@@ -247,7 +247,7 @@ void WaveformAlignmentView::paintContent(juce::Graphics& g, juce::Rectangle<int>
         {
             g.setColour(textFaint);
             g.setFont(font(11.0f));
-            g.drawText(state_.isSilent(id) ? "no audio" : "press ALIGN ALL to draw", lane.toNearestInt(), juce::Justification::centred);
+            g.drawText(state_.isSilent(id) ? "no signal" : "no waveform data", lane.toNearestInt(), juce::Justification::centred);
             continue;
         }
         // per-lane normalisation to the louder of before / after
@@ -291,15 +291,15 @@ void WaveformAlignmentView::paintSteps(juce::Graphics& g, juce::Rectangle<int> a
     struct Step { juce::String title, text; bool done; };
     const int n = (int) state_.instances.size();
     std::vector<Step> steps;
-    steps.push_back({ "Insert AlignPro on every mic", n < 2 ? juce::String("Put it on all mics that recorded the same source, for example the whole drum kit.")
-                                                            : juce::String(n) + " tracks found.", n >= 2 });
+    steps.push_back({ "Insert AlignPro on every microphone track", n < 2 ? juce::String("At least two tracks are required.")
+                                                            : juce::String(n) + " tracks detected.", n >= 2 });
     if (! state_.araActive)
-        steps.push_back({ "Play about 10 seconds", state_.readyCount >= 2 && state_.listenSeconds >= 9.0f
-                              ? juce::String("Heard enough. You can stop.")
-                              : juce::String("Pick a busy part where every mic is active."),
+        steps.push_back({ "Play at least 10 seconds", state_.readyCount >= 2 && state_.listenSeconds >= 9.0f
+                              ? juce::String("Capture complete.")
+                              : juce::String("Signal is required on all tracks."),
                           state_.readyCount >= 2 && state_.listenSeconds >= 9.0f });
-    steps.push_back({ "Press ALIGN ALL", state_.araActive ? "No need to play first: the audio is read straight from your clips."
-                                                          : "One press in any window aligns every track.", false });
+    steps.push_back({ "Press ALIGN ALL", state_.araActive ? "ARA mode. Playback not required."
+                                                          : "Applies to all tracks.", false });
 
     const int rowH = 84;
     auto r = area.withSizeKeepingCentre(juce::jmin(560, area.getWidth()), rowH * (int) steps.size());

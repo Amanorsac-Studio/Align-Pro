@@ -66,12 +66,12 @@ void ThisTrackLabel::setTrackName(const juce::String& name, bool userNamed, cons
     name_ = name;
     userNamed_ = userNamed;
     source_ = source;
-    juce::String tip = "This plugin instance sits on the track \"" + name + "\". ";
-    if (source == "ara")        tip += "Name from DAW via ARA. ";
-    else if (source == "host")  tip += "Name sent by the DAW. ";
-    else if (source == "user")  tip += "Name typed by you (it wins over the DAW's). ";
-    else                        tip += "Type a name: this DAW does not send track names. ";
-    tip += "Click to rename; the name is saved with the session and shown in every instance.";
+    juce::String tip = "Track: " + name + ". ";
+    if (source == "ara")        tip += "Name source: DAW (ARA). ";
+    else if (source == "host")  tip += "Name source: DAW. ";
+    else if (source == "user")  tip += "Name source: user. ";
+    else                        tip += "The DAW does not supply a track name. ";
+    tip += "Click to rename.";
     setTooltip(tip);
     repaint();
 }
@@ -99,7 +99,7 @@ void ThisTrackLabel::paintButton(juce::Graphics& g, bool highlighted, bool down)
         // no DAW name yet: an obvious "editable" hint instead of "Track 3"
         g.setColour(highlighted ? accent : textDim);
         g.setFont(font(14.0f).italicised());
-        g.drawText("click to name this track", area.withTrimmedBottom(5), juce::Justification::centredLeft, true);
+        g.drawText("click to rename", area.withTrimmedBottom(5), juce::Justification::centredLeft, true);
         return;
     }
     g.setColour(textPrimary);
@@ -114,9 +114,9 @@ HeaderBar::HeaderBar()
     for (auto* c : std::initializer_list<juce::Component*> { &thisTrack, &undoButton, &advancedButton, &gearButton, &helpButton })
         addAndMakeVisible(c);
     undoButton.setEnabled(false);
-    advancedButton.setTooltip("Show or hide manual controls: delay, polarity, reference, correction amount, phase and matrix views");
-    gearButton.setTooltip("Presets, analysis settings, start over, license");
-    helpButton.setTooltip("How to use AlignPro");
+    advancedButton.setTooltip("Shows delay, polarity, reference, phase correction amount, phase view and correlation matrix");
+    gearButton.setTooltip("Presets, analysis settings, clear alignment, license");
+    helpButton.setTooltip("Operation");
     thisTrack.setTrackName("Track", false);
 }
 

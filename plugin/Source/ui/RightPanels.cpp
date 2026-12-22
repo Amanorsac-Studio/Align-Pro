@@ -54,9 +54,8 @@ void SegmentToggle::resized()
 
 ResultPanel::ResultPanel()
 {
-    setTooltip("PHASE MATCH\nHow well the mics add up when they play together, averaged over all aligned mics.\n"
-               "+1 = perfectly in phase, 0 = unrelated, -1 = cancelling each other out.\n"
-               "Mics at different distances never reach +1; what matters is that it goes up.");
+    setTooltip("CORRELATION\nMean correlation of all aligned tracks with their reference, before and after processing.\n"
+               "+1: in phase. 0: no correlation. -1: opposite polarity.");
 }
 
 void ResultPanel::setContent(Content c)
@@ -104,7 +103,7 @@ void ResultPanel::paint(juce::Graphics& g)
         numbers.removeFromLeft(20);
         g.setColour(textDim);
         g.setFont(labelFont());
-        g.drawText("PHASE MATCH", numbers.removeFromTop(34).withTrimmedTop(14), juce::Justification::centredLeft);
+        g.drawText("CORRELATION", numbers.removeFromTop(34).withTrimmedTop(14), juce::Justification::centredLeft);
         auto row = numbers.withTrimmedBottom(12);
         g.setFont(font(30.0f, true));
         g.setColour(waveBefore);
@@ -141,7 +140,7 @@ ComparePanel::ComparePanel()
 {
     addAndMakeVisible(toggle_);
     toggle_.onChange = [this](bool after) { if (onListenChanged) onListenChanged(! after); };
-    toggle_.setTooltips("Hear every track as it was recorded", "Hear every track aligned");
+    toggle_.setTooltips("Processing off on all tracks", "Processing on on all tracks");
 }
 
 void ComparePanel::setState(bool before, bool available)
@@ -167,12 +166,12 @@ void ComparePanel::paint(juce::Graphics& g)
     r.setX(18);
     g.setColour(before_ ? amber : textPrimary);
     g.setFont(font(15.0f, true));
-    g.drawText(before_ ? "You are hearing: before" : available_ ? "You are hearing: after" : "Compare",
+    g.drawText(before_ ? "Monitoring: Before" : available_ ? "Monitoring: After" : "Monitoring",
                r.removeFromTop(22), juce::Justification::centredLeft, true);
     g.setColour(textDim);
     g.setFont(font(13.0f));
-    g.drawText(before_ ? "All tracks play as recorded. Switch back to After when you are done."
-                       : "Switches all tracks together. Mono makes the difference easiest to hear.",
+    g.drawText(before_ ? "Processing is off on all tracks."
+                       : "Applies to all tracks.",
                r, juce::Justification::centredLeft, true);
 }
 
@@ -180,13 +179,13 @@ void ComparePanel::paint(juce::Graphics& g)
 
 ControlPanel::ControlPanel(juce::RangedAudioParameter& amountParam)
     : PanelComponent("Phase Correction",
-                     "PHASE CORRECTION\nAfter time and polarity are matched, AlignPro can also rotate the phase of "
-                     "single frequency ranges. 0 % = time and polarity only, 100 % = full correction.\n"
-                     "Changing it here changes every mic; each instance can still be automated by itself."),
+                     "PHASE CORRECTION\nAmount of all-pass phase correction, applied after delay and polarity.\n"
+                     "Range: 0 to 100 %. Default: 80 %. 0 %: delay and polarity only.\n"
+                     "Applies to all tracks. Can be automated per instance."),
       gauge(amountParam)
 {
     addAndMakeVisible(gauge);
-    gauge.setTooltip("Drag up or down, scroll, or double-click for the default");
+    gauge.setTooltip("Drag or scroll to change. Double-click: default.");
 }
 
 void ControlPanel::resized()
@@ -198,18 +197,18 @@ void ControlPanel::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
 {
     g.setColour(textDim);
     g.setFont(font(12.0f));
-    g.drawText("Applies to every mic", area.removeFromBottom(30).withTrimmedBottom(8), juce::Justification::centred);
+    g.drawText("All tracks", area.removeFromBottom(30).withTrimmedBottom(8), juce::Justification::centred);
 }
 
 // ---- InspectorPanel -------------------------------------------------------------------------------
 
 InspectorPanel::InspectorPanel(UiState& state)
     : PanelComponent("Selected Track",
-                     "SELECTED TRACK\nAdjust one mic by hand. Every change can be undone with Ctrl+Z."),
+                     "SELECTED TRACK\nDelay, polarity and reference of the selected track. Undo: Ctrl+Z."),
       state_(state)
 {
     addAndMakeVisible(valueBox_);
-    valueBox_.setTooltip("Delay of this mic. Positive = later, negative = earlier. Double-click to type a value.");
+    valueBox_.setTooltip("Delay relative to the reference. Positive: later. Negative: earlier. Range: -100 to +100 ms. Double-click to enter a value.");
     valueBox_.setEditable(false, true, false);
     valueBox_.setFont(font(18.0f, true));
     valueBox_.setJustificationType(juce::Justification::centred);
@@ -227,19 +226,18 @@ InspectorPanel::InspectorPanel(UiState& state)
     up_.setRepeatSpeed(400, 120);
 
     addAndMakeVisible(units_);
-    units_.setTooltip("Show the delay in milliseconds or samples");
+    units_.setTooltip("Delay unit: milliseconds or samples");
     units_.onClick = [this] { state_.unitsSamples = ! state_.unitsSamples; refresh(); };
 
     addAndMakeVisible(polarity_);
-    polarity_.setTooltip("Flip the polarity of this mic (lit = flipped). AlignPro sets it automatically.");
+    polarity_.setTooltip("Inverts the polarity of the track. Lit: inverted.");
     polarity_.onClick = [this]
     {
         if (const auto* t = state_.selectedTrack(); t != nullptr && onPolarityToggled)
             onPolarityToggled(t->trackId, ! t->alignment.polarityInverted);
     };
     addAndMakeVisible(reference_);
-    reference_.setTooltip("The reference stays where it is and the other mics of its group line up with it. "
-                          "AlignPro picks the mic the sound reaches first.");
+    reference_.setTooltip("Sets this track as the group reference. The other tracks in the group are aligned to it.");
     reference_.onClick = [this]
     {
         if (const auto* t = state_.selectedTrack(); t != nullptr && onSetReference)
@@ -283,12 +281,12 @@ void InspectorPanel::refresh()
         c->setEnabled(can);
     units_.setButtonText(state_.unitsSamples ? "smp" : "ms");
     const auto step = state_.unitsSamples ? juce::String("1 sample") : juce::String("0.01 ms");
-    down_.setTooltip("Earlier by " + step);
-    up_.setTooltip("Later by " + step);
+    down_.setTooltip("-" + step);
+    up_.setTooltip("+" + step);
     const bool inverted = t != nullptr && t->alignment.polarityInverted;
     polarity_.setToggleState(inverted, juce::dontSendNotification);
-    polarity_.setButtonText(inverted ? "Polarity flipped" : "Flip polarity");
-    reference_.setButtonText(t != nullptr && t->isReference ? "This is the reference" : "Use as reference");
+    polarity_.setButtonText(inverted ? "Polarity: inverted" : "Polarity: normal");
+    reference_.setButtonText(t != nullptr && t->isReference ? "Reference" : "Set as reference");
     repaint();
 }
 
@@ -321,14 +319,14 @@ void InspectorPanel::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
     g.setFont(font(16.0f, true));
     g.drawText(any ? state_.trackName(state_.selectedTrackId) : juce::String("No track selected"),
                r.removeFromTop(24), juce::Justification::centredLeft, true);
-    juce::String line = "Click a track on the left";
+    juce::String line = "Select a track in Track Groups";
     if (t != nullptr && t->isReference)
-        line = "Reference of its group";
+        line = "Group reference";
     else if (t != nullptr && t->groupIndex >= 0)
-        line = "Phase match " + juce::String(t->alignment.correlationBefore, 2) + " before, "
-             + juce::String(t->alignment.correlationAfter, 2) + " after";
+        line = "Correlation " + juce::String(t->alignment.correlationBefore, 2) + " > "
+             + juce::String(t->alignment.correlationAfter, 2);
     else if (any)
-        line = "Not in a group, so not aligned";
+        line = "Not grouped. No processing.";
     g.setColour(textDim);
     g.setFont(font(12.5f));
     g.drawText(line, r.removeFromTop(20), juce::Justification::centredLeft, true);

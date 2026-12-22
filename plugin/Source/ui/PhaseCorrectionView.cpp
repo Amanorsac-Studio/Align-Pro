@@ -88,8 +88,8 @@ void PhaseCorrectionView::paintContent(juce::Graphics& g, juce::Rectangle<int> a
     const auto* t = state_.selectedTrack();
     if (t == nullptr || t->correction.bandPhaseBefore.empty())
     {
-        drawPlaceholder(g, plot.toNearestInt(), state_.hasAnalysis() ? (t != nullptr && t->isReference ? "This is the reference. Select another mic." : "Nothing to show for this track. Press ALIGN ALL.")
-                                                                     : "Press ALIGN ALL to analyse");
+        drawPlaceholder(g, plot.toNearestInt(), state_.hasAnalysis() ? (t != nullptr && t->isReference ? "Reference track. Select another track." : "No phase data for this track.")
+                                                                     : "No analysis. Press ALIGN ALL.");
         return;
     }
     drawPhaseCurve(g, t->correction.bandPhaseBefore, plot, waveBefore.withAlpha(0.85f), 1.6f);

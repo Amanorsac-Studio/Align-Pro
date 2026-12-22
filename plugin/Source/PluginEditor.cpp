@@ -69,7 +69,7 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
     setWantsKeyboardFocus(true);          // Ctrl+Z
 
     // ---- wiring ------------------------------------------------------------------------------
-    alignAll_.setTooltip("Finds which mics belong together and lines each group up. Safe to press again at any time.");
+    alignAll_.setTooltip("Analyses all tracks, assigns groups and applies delay, polarity and phase correction. Replaces the current alignment.");
     alignAll_.onClick = [this] { alignAll(); };
     header_.undoButton.onClick = [this] { undo(); };
     header_.advancedButton.onClick = [this] { setAdvanced(! state_.advanced); };
@@ -97,7 +97,7 @@ AlignProEditor::AlignProEditor(AlignProProcessor& p)
     {
         if (busy()) return;
         SessionBus::get().setPolarityOverride(trackId, inv);
-        toast(inv ? "Polarity flipped" : "Polarity as recorded");
+        toast(inv ? "Polarity: inverted" : "Polarity: normal");
     };
     trackGroups_.onSetReference = setReference;
     trackGroups_.onMoveTrack = [this](int trackId, int groupIdx)
@@ -237,23 +237,27 @@ void AlignProEditor::undo()
         return;
     }
     const auto label = bus.undo();
-    toast(label.isEmpty() ? juce::String("Undo not possible while analysing") : "Undo: " + label);
+    toast(label.isEmpty() ? juce::String("Undo unavailable during analysis") : "Undo: " + label);
 }
 
 void AlignProEditor::showHelp()
 {
-    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "How to use AlignPro",
-        "1. Insert AlignPro on every mic that recorded the same source, for example the whole drum kit.\n\n"
-        "2. Play about 10 seconds of a busy part. If your DAW runs AlignPro through ARA you can skip this: "
-        "the audio is read straight from your clips.\n\n"
-        "3. Press ALIGN ALL in any AlignPro window. Mics that hear the same source are put in a group and "
-        "lined up with the mic the sound reached first.\n\n"
-        "4. Switch between Before and After to compare. It changes every track at once.\n\n"
-        "If a mic landed in the wrong group, drag it to the right one. Double-click a name to rename it, and use "
-        "Ctrl+Z to undo.\n\n"
-        "Advanced shows the manual controls: exact delay, polarity, reference mic and the amount of phase correction.\n\n"
-        "AlignPro never edits the performance. Each mic only gets one fixed delay, a polarity setting and a "
-        "phase correction.", {}, this);
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "AlignPro - Operation",
+        "1. Insert AlignPro on every microphone track of the source.\n"
+        "2. Play at least 10 seconds of audio. Not required in ARA mode.\n"
+        "3. Press ALIGN ALL in any instance.\n"
+        "4. Use Before / After to compare. The switch applies to all tracks.\n\n"
+        "PROCESSING\n"
+        "Tracks are grouped by correlation. In each group, the track with the earliest arrival is the reference. "
+        "The other tracks receive a fixed delay, a polarity setting and all-pass phase correction. "
+        "Audio is not time-stretched or edited.\n\n"
+        "EDITING\n"
+        "Change group: drag the track to another group.\n"
+        "Rename: double-click the name.\n"
+        "Track menu: right-click the track.\n"
+        "Undo: Ctrl+Z.\n\n"
+        "ADVANCED\n"
+        "Delay, polarity, reference, phase correction amount, phase view, correlation matrix.", {}, this);
 }
 
 void AlignProEditor::layoutContent()
@@ -325,7 +329,7 @@ bool AlignProEditor::busy()
 {
     if (! SessionBus::get().isAnalysing())
         return false;
-    toast("Still analysing. Try again in a moment.");
+    toast("Unavailable during analysis");
     return true;
 }
 
@@ -335,11 +339,11 @@ void AlignProEditor::alignAll()
         return;
     updateStatus();   // fresh capture status
     if (state_.instances.size() < 2)
-        toast("Insert AlignPro on at least two mics first");
+        toast("At least two tracks with AlignPro are required");
     else if (state_.readyCount < 2)
-        toast(state_.araActive ? "No clips found on these tracks" : "Play the song for about 10 seconds first");
+        toast(state_.araActive ? "No audio clips on the tracks" : "No audio captured. Play at least 10 seconds.");
     else if (state_.listenSeconds < 2.0f)
-        toast("Keep playing for a few more seconds");
+        toast("Not enough audio captured. Play at least 10 seconds.");
     else
         processor_.alignAll();
     updateStatus();
@@ -513,36 +517,36 @@ void AlignProEditor::updateResult(bool analysing)
     {
         c.icon = Icon::Busy;
         c.headline = "Analysing " + juce::String(n) + (n == 1 ? " track" : " tracks");
-        c.detail = "Finding which mics belong together, then matching time, polarity and phase.";
+        c.detail = "Grouping, time alignment, polarity, phase correction.";
     }
     else if (! state_.hasAnalysis())
     {
         if (n < 2)
         {
-            c.headline = "Add AlignPro to your other mics";
-            c.detail = "This is the only track so far. It needs at least two mics of the same source.";
+            c.headline = "1 track";
+            c.detail = "Insert AlignPro on at least one more microphone track.";
         }
         else if (state_.araActive)
         {
             c.icon = state_.readyCount >= 2 ? Icon::Ready : Icon::Idle;
-            c.headline = state_.readyCount >= 2 ? "Ready to align " + juce::String(state_.readyCount) + " tracks" : juce::String("No clips found yet");
-            c.detail = state_.readyCount >= 2 ? "Press ALIGN ALL. You do not need to play the song first."
-                                              : "Put audio clips on the tracks that have AlignPro inserted.";
+            c.headline = state_.readyCount >= 2 ? "Ready: " + juce::String(state_.readyCount) + " tracks" : juce::String("No audio clips");
+            c.detail = state_.readyCount >= 2 ? "ARA mode. Playback not required. Press ALIGN ALL."
+                                              : "The tracks with AlignPro contain no audio clips.";
         }
         else if (state_.readyCount < 2 || state_.listenSeconds < 9.0f)
         {
             const bool started = state_.readyCount > 0;
             c.icon = Icon::Idle;
-            c.headline = started ? "Listening... keep playing" : "Press play in your DAW";
-            c.detail = started ? "Heard " + juce::String((int) state_.listenSeconds) + " of 10 seconds from " + juce::String(state_.readyCount)
+            c.headline = started ? "Capturing audio" : "No audio captured";
+            c.detail = started ? juce::String((int) state_.listenSeconds) + " of 10 s. Signal on " + juce::String(state_.readyCount)
                                      + " of " + juce::String(n) + " tracks."
-                               : "AlignPro needs about 10 seconds of a busy part to compare the mics.";
+                               : "Start playback. 10 seconds are required, with signal on all tracks.";
             c.progress = started ? state_.listenSeconds / 10.0f : 0.0f;
         }
         else
         {
             c.icon = Icon::Ready;
-            c.headline = "Ready to align " + juce::String(state_.readyCount) + " tracks";
+            c.headline = "Ready: " + juce::String(state_.readyCount) + " tracks";
             c.detail = "Press ALIGN ALL.";
         }
     }
@@ -572,37 +576,35 @@ void AlignProEditor::updateResult(bool analysing)
         if (aligned == 0)
         {
             c.icon = Icon::Warning;
-            c.headline = "No related mics found";
-            c.detail = "These tracks do not seem to share a source, so nothing was changed.";
+            c.headline = "No groups found";
+            c.detail = "No correlated tracks. No processing applied.";
         }
         else
         {
-            c.headline = juce::String(aligned) + (aligned == 1 ? " mic" : " mics") + " lined up in "
+            c.headline = juce::String(aligned) + (aligned == 1 ? " track" : " tracks") + " aligned, "
                        + juce::String((int) a.groups.size()) + (a.groups.size() == 1 ? " group" : " groups");
-            c.detail = c.after - c.before < 0.03f ? "They were already close, so expect a small difference."
-                                                  : "Use Before and After below to hear the difference.";
+            c.detail = c.after - c.before < 0.03f ? "Correlation change is below 0.03."
+                                                  : "Delay, polarity and phase correction applied.";
         }
         if (! added.empty())
         {
             c.icon = Icon::Warning;
-            c.detail = names(added) + (added.size() == 1 ? " is" : " are") + " new. Press ALIGN ALL to include "
-                     + (added.size() == 1 ? "it." : "them.");
+            c.detail = "Not analysed: " + names(added) + ". Press ALIGN ALL.";
         }
         else if (! silent.empty())
         {
             c.icon = Icon::Warning;
-            c.detail = "No audio from " + names(silent) + (state_.araActive ? ". Check the clips, then align again."
-                                                                            : ". Play a part where they are active, then align again.");
+            c.detail = "No signal: " + names(silent) + (state_.araActive ? ". Check the clips and press ALIGN ALL."
+                                                                            : ". Play a section with signal and press ALIGN ALL.");
         }
         else if (! weak.empty())
         {
             c.icon = Icon::Warning;
-            c.detail = names(weak) + (weak.size() == 1 ? " still matches poorly. Is it in the right group?"
-                                                       : " still match poorly. Are they in the right group?");
+            c.detail = "Correlation below 0.30: " + names(weak) + ". Check the group assignment.";
         }
         else if (alone > 0 && aligned > 0)
-            c.detail = juce::String(alone) + (alone == 1 ? " track matches nothing else and was left as it is."
-                                                         : " tracks match nothing else and were left as they are.");
+            c.detail = juce::String(alone) + (alone == 1 ? " track not grouped. No processing applied to it."
+                                                         : " tracks not grouped. No processing applied to them.");
     }
     result_.setContent(std::move(c));
 }
@@ -626,8 +628,7 @@ void AlignProEditor::renameTrack(int trackId, const juce::String& name)
 void AlignProEditor::promptRenameThisTrack()
 {
     auto* w = new juce::AlertWindow("Rename this track",
-                                    "Name of the track this AlignPro instance is inserted on (e.g. \"Kick In\"). "
-                                    "It is saved with the session and shown in every instance.",
+                                    "Track name. Saved with the project and shown in all instances.",
                                     juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor("name", processor_.trackName());
     w->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
@@ -654,7 +655,7 @@ void AlignProEditor::showSettingsMenu()
         presets.addItem(1000 + (int) i, factory[i].name, true, processor_.currentPresetName() == factory[i].name);
     const auto names = processor_.presetNames();
     if (! names.isEmpty())
-        presets.addSectionHeader("Your presets");
+        presets.addSectionHeader("User presets");
     for (int i = 0; i < names.size(); ++i)
         presets.addItem(2000 + i, names[i], true, names[i] == processor_.currentPresetName());
     presets.addSeparator();
@@ -663,24 +664,24 @@ void AlignProEditor::showSettingsMenu()
 
     juce::PopupMenu look;
     for (int ms : { 5, 10, 20, 50, 100 })
-        look.addItem(100 + ms, juce::String(ms) + " ms (mics up to " + juce::String(ms * 0.343, 1) + " m apart)", true,
+        look.addItem(100 + ms, juce::String(ms) + " ms (" + juce::String(ms * 0.343, 1) + " m)", true,
                      (int) std::lround(lookNow) == ms);
     juce::PopupMenu sens;
-    sens.addItem(230, "Loose: larger groups", true, std::abs(sensNow - 0.30f) < 0.05f);
-    sens.addItem(245, "Normal", true, std::abs(sensNow - 0.45f) < 0.05f);
-    sens.addItem(260, "Strict: smaller groups", true, std::abs(sensNow - 0.60f) < 0.05f);
+    sens.addItem(230, "Low (0.30)", true, std::abs(sensNow - 0.30f) < 0.05f);
+    sens.addItem(245, "Medium (0.45)", true, std::abs(sensNow - 0.45f) < 0.05f);
+    sens.addItem(260, "High (0.60)", true, std::abs(sensNow - 0.60f) < 0.05f);
 
     juce::PopupMenu m;
     m.addSubMenu("Presets", presets);
     m.addSeparator();
-    m.addSectionHeader("Analysis (used by the next ALIGN ALL)");
+    m.addSectionHeader("Analysis (applies at next ALIGN ALL)");
     // in ARA the search always covers at least 40 ms and adds no latency
-    m.addSubMenu(state_.araActive ? "Longest delay" : "Longest delay (adds this much latency)", look);
-    m.addSubMenu("Grouping", sens);
-    m.addItem(3, "Phase correction per frequency", true, spectral);
+    m.addSubMenu(state_.araActive ? "Maximum delay" : "Maximum delay (= plug-in latency)", look);
+    m.addSubMenu("Grouping threshold", sens);
+    m.addItem(3, "All-pass phase correction", true, spectral);
     m.addSeparator();
     m.addItem(1, "Reset settings");
-    m.addItem(2, "Start over: remove all alignment", state_.hasAnalysis() && ! SessionBus::get().isAnalysing());
+    m.addItem(2, "Clear alignment", state_.hasAnalysis() && ! SessionBus::get().isAnalysing());
     m.addSeparator();
     m.addItem(6, "Manage license...");
 
@@ -699,7 +700,7 @@ void AlignProEditor::showSettingsMenu()
         else if (r == 2)
         {
             SessionBus::get().resetSession();
-            safe->toast("All tracks play as recorded");
+            safe->toast("Alignment cleared");
         }
         else if (r == 3)
         {
@@ -716,7 +717,7 @@ void AlignProEditor::showSettingsMenu()
         else if (r >= 2000 && r - 2000 < names.size())
         {
             if (p.loadPreset(names[r - 2000])) { safe->applyAmountToSession(); safe->toast("Preset: " + names[r - 2000]); }
-            else safe->toast("This preset could not be read");
+            else safe->toast("Preset could not be loaded");
         }
         else if (r >= 1000 && r < 2000)
         {
@@ -744,7 +745,7 @@ void AlignProEditor::promptSavePreset()
         if (safe != nullptr && result == 1)
         {
             const auto name = w->getTextEditorContents("name").trim().substring(0, 64);
-            safe->toast(safe->processor_.savePreset(name) ? "Saved preset: " + name : juce::String("The preset could not be saved"));
+            safe->toast(safe->processor_.savePreset(name) ? "Preset saved: " + name : juce::String("Preset could not be saved"));
         }
     }), true);
 }

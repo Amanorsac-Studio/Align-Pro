@@ -12,12 +12,11 @@ constexpr int kCaptionH  = 30;
 constexpr int kBarW      = 5;     ///< group colour bar on each axis
 
 const char* const kInfo =
-    "CORRELATION MATRIX\nHow every track relates to every other one.\n"
-    "Relation: peak correlation at the best delay (0..1) - how much two mics share, whatever the timing. "
-    "High values across groups mean bleed.\n"
-    "Before / After: signed zero-lag correlation (-1..1) of the raw / aligned tracks - what summing them does. "
-    "Green = adds up, red = cancels, dark = unrelated.\n"
-    "Coloured bars on the axes show the group of each track. Click a cell to compare a pair.";
+    "CORRELATION MATRIX\nCorrelation of each pair of tracks.\n"
+    "Relation: peak correlation at the best delay, 0 to 1.\n"
+    "Before: correlation of the unprocessed tracks, -1 to +1.\n"
+    "After: correlation of the processed tracks, -1 to +1.\n"
+    "Colour bars show the group. Click a cell to show the pair.";
 }
 
 MatrixView::MatrixView(const UiState& state) : PanelComponent("Correlation Matrix", kInfo), state_(state)
@@ -33,9 +32,9 @@ MatrixView::MatrixView(const UiState& state) : PanelComponent("Correlation Matri
     relation_.onClick = [this] { setMode(Mode::Relation); };
     before_.onClick = [this] { setMode(Mode::Before); };
     after_.onClick = [this] { setMode(Mode::After); };
-    relation_.setTooltip("Relation: peak correlation at the best delay (0..1) - how related two mics are regardless of timing");
-    before_.setTooltip("Before: zero-lag correlation of the raw tracks (-1..1) - what summing them did before alignment");
-    after_.setTooltip("After: zero-lag correlation of the aligned + corrected tracks (-1..1)");
+    relation_.setTooltip("Peak correlation at the best delay, 0 to 1");
+    before_.setTooltip("Correlation of the unprocessed tracks, -1 to +1");
+    after_.setTooltip("Correlation of the processed tracks, -1 to +1");
 }
 
 void MatrixView::setMode(Mode m)
@@ -154,7 +153,7 @@ void MatrixView::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
     const auto& m = matrix();
     if (N == 0 || m.size() != N * N)
     {
-        drawPlaceholder(g, area, N == 0 ? kNotAnalysedHint : "Matrix not available for this analysis - press ALIGN ALL again");
+        drawPlaceholder(g, area, N == 0 ? kNotAnalysedHint : "No matrix data. Press ALIGN ALL.");
         return;
     }
     auto caption = area.removeFromBottom(kCaptionH);
@@ -254,7 +253,7 @@ void MatrixView::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
     else
     {
         g.setColour(textFaint);
-        g.drawText("Click a cell to compare a pair of tracks.", caption, juce::Justification::centredLeft);
+        g.drawText("Click a cell to show the pair.", caption, juce::Justification::centredLeft);
     }
 }
 

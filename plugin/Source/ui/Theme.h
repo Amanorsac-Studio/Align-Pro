@@ -67,10 +67,10 @@ juce::String formatDelayMs(double ms, bool showPlus = true);
 
 /// Placeholder textPrimary drawn centred in an empty panel.
 void drawPlaceholder(juce::Graphics& g, juce::Rectangle<int> area,
-                     const juce::String& textPrimary = "Press ALIGN ALL to analyse");
+                     const juce::String& textPrimary = "No analysis. Press ALIGN ALL.");
 
 /// Text shown wherever nothing has been analysed yet.
-inline const char* const kNotAnalysedHint = "Press ALIGN ALL to see this view";
+inline const char* const kNotAnalysedHint = "No analysis. Press ALIGN ALL.";
 
 } // namespace theme
 

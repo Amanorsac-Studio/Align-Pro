@@ -9,9 +9,8 @@ class PhaseCorrectionView final : public PanelComponent {
 public:
     explicit PhaseCorrectionView(const UiState& state)
         : PanelComponent("Phase Correction",
-                         "PHASE CORRECTION\nPhase difference between the selected mic and its reference, per frequency "
-                         "band (20 Hz - 20 kHz). Grey = before, cyan = after time alignment + all-pass correction. "
-                         "The closer the cyan curve hugs 0 degrees, the more coherently the two mics sum."),
+                         "PHASE CORRECTION\nPhase difference between the selected track and the reference, 20 Hz to 20 kHz, in degrees.\n"
+                         "Grey: before. Blue: after delay, polarity and phase correction."),
           state_(state) {}
 private:
     void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
