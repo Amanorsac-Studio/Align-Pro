@@ -31,7 +31,7 @@ jobs:
     # package on every commit burns that for nothing - notarisation only matters for something
     # you actually ship. Releases (tags) and on-demand runs only; Windows still checks every push.
     if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       # Developer ID Application - signs the .vst3 / .component / .app bundles.
       DEV_ID_APP_P12:            ${{ secrets.MAC_CERT_P12 }}
