@@ -1,13 +1,13 @@
-AlignPro 1.0.1 (Windows x64) - multi-mic time & phase alignment
+AlignPro 1.1.0 (Windows x64) - multi-mic time & phase alignment
 ================================================================
 
 INSTALL
-  Right-click install.cmd -> "Run as administrator".
-  It copies:
-    VST3 plugin   -> C:\Program Files\Common Files\VST3\AlignPro.vst3
-    Standalone    -> C:\Program Files\AlignPro\AlignPro.exe
-    aligncli.exe  -> C:\Program Files\AlignPro\aligncli.exe
-  Then rescan plugins in your DAW.
+  Installer: run AlignPro-1.1.0-Windows.exe.
+  Zip package: right-click install.cmd -> "Run as administrator".
+  Files:
+    VST3 plug-in  -> C:\Program Files\Common Files\VST3\AlignPro.vst3
+    Standalone    -> the selected program folder (AlignPro.exe, aligncli.exe)
+  Rescan plug-ins in the DAW after installation.
 
 HOW TO USE IN A DAW (VST3)
   1. Insert AlignPro on EVERY microphone track of a multi-mic source
@@ -48,7 +48,8 @@ OFFLINE / TESTING WITH FILES (aligncli)
   originals at the same position and compare in mono.
 
 UNINSTALL
-  Run C:\Program Files\AlignPro\uninstall.cmd as administrator.
+  Installer: Windows Settings > Apps > AlignPro > Uninstall.
+  Zip package: run C:\Program Files\AlignPro\uninstall.cmd as administrator.
 
 ARA2 (capture-free, zero latency) IN ARA HOSTS
   The same AlignPro.vst3 also registers as an ARA2 plug-in. When a host loads it as
@@ -75,5 +76,5 @@ ARA2 (capture-free, zero latency) IN ARA HOSTS
     - Needs the AU build (macOS, not included in this package yet).
 
 NOTES
-  - This is a development build (unsigned). SmartScreen may warn, and the very
+  - The files are not code-signed. SmartScreen may warn, and the very
     first launch of the Standalone can take 30-60 s while Windows scans it.
