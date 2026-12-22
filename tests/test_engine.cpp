@@ -132,6 +132,55 @@ TEST_CASE("engine: lagging residual phase is handled by spending lookahead") {
     CHECK(a.requiredLookaheadSamples <= es.time.maxDelayMs * 0.001 * kSr);
 }
 
+TEST_CASE("engine: evaluate() follows a manual edit") {
+    Session s = makeDrumSession();
+    EngineSettings es;
+    es.time.sampleRate = kSr;
+    es.phase.sampleRate = kSr;
+    AlignmentEngine engine(es);
+    SessionAnalysis a = engine.analyze(s.captures);
+    const float good = a.tracks[1].alignment.correlationAfter;
+    SessionAnalysis same = a;
+    engine.evaluate(same, s.captures, 1);
+    CHECK_NEAR(same.tracks[1].alignment.correlationAfter, good, 0.001);
+    a.tracks[1].alignment.polarityInverted = !a.tracks[1].alignment.polarityInverted;
+    engine.evaluate(a, s.captures, 1);
+    CHECK_NEAR(a.tracks[1].alignment.correlationAfter, -good, 0.001);
+    CHECK(a.correlationAfter[0 * 4 + 1] < 0.0f);
+}
+
+TEST_CASE("engine: a track without audio does not disturb the others") {
+    Session s = makeDrumSession();
+    s.captures.push_back({9, "Room", nullptr, 0});
+    static const float dangling = 0.0f;
+    s.captures.push_back({10, "Empty", &dangling, 0});
+    EngineSettings es;
+    es.time.sampleRate = kSr;
+    es.phase.sampleRate = kSr;
+    AlignmentEngine engine(es);
+    TrackGroup g; g.referenceTrackId = 0; g.trackIds = {0, 1, 9, 10};
+    const SessionAnalysis a = engine.analyzeWithGroups(s.captures, {g});
+    CHECK(a.tracks[1].alignment.correlationAfter > 0.9f);
+    CHECK(a.tracks[4].alignment.delaySamples == 0.0);
+}
+
+TEST_CASE("engine: a long quiet start does not hide related mics") {
+    const size_t quiet = (size_t)(kSr * 6.0);
+    const Session d = makeDrumSession();
+    Session s;
+    for (size_t i = 0; i < 2; ++i) {
+        std::vector<float> v(quiet, 0.0f);
+        v.insert(v.end(), d.buffers[i].begin(), d.buffers[i].end());
+        s.add((int)i, i == 0 ? "A" : "B", std::move(v));
+    }
+    EngineSettings es;
+    es.time.sampleRate = kSr;
+    es.phase.sampleRate = kSr;
+    const SessionAnalysis a = AlignmentEngine(es).analyze(s.captures);
+    REQUIRE(a.groups.size() == 1);
+    CHECK_NEAR(a.tracks[1].alignment.delaySamples, -36.4, 0.5);
+}
+
 TEST_CASE("engine: empty input is safe") {
     AlignmentEngine engine;
     const SessionAnalysis a = engine.analyze({});

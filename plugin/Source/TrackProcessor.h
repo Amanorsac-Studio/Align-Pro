@@ -5,6 +5,7 @@
 #include <alignpro/FractionalDelay.h>
 #include <alignpro/PhaseCorrection.h>
 #include <alignpro/Types.h>
+#include <vector>
 
 namespace alignpro_plugin {
 
@@ -42,6 +43,10 @@ private:
     bool   polarity_    = false;
     bool   bypass_      = false;
     int    numSections_ = 0;
+    float  sign_        = 1.0f;     ///< smoothed polarity gain
+    float  wet_         = 0.0f;     ///< smoothed all-pass on/off mix
+    float  step_        = 0.005f;   ///< per-sample step of both (about 5 ms end to end)
+    std::vector<float> dry_;
     bool   prepared_    = false;
     double sampleRate_  = 48000.0;
 };

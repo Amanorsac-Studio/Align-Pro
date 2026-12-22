@@ -171,47 +171,6 @@ void drawGearIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colo
     g.fillPath(p);
 }
 
-void drawDiskIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
-{
-    g.setColour(colour);
-    g.drawRoundedRectangle(r.reduced(1.0f), 2.0f, 1.5f);
-    auto top = r.reduced(1.0f).removeFromTop(r.getHeight() * 0.38f).reduced(r.getWidth() * 0.22f, 0.0f);
-    g.fillRect(top.withTrimmedTop(1.0f));
-    auto bot = r.reduced(1.0f).removeFromBottom(r.getHeight() * 0.35f).reduced(r.getWidth() * 0.25f, 0.0f);
-    g.drawRect(bot.withTrimmedBottom(1.0f), 1.2f);
-}
-
-void drawFolderIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
-{
-    g.setColour(colour);
-    juce::Path p;
-    const float tabW = r.getWidth() * 0.4f;
-    p.startNewSubPath(r.getX(), r.getY() + 2.0f);
-    p.lineTo(r.getX() + tabW, r.getY() + 2.0f);
-    p.lineTo(r.getX() + tabW + 3.0f, r.getY() + 5.0f);
-    p.lineTo(r.getRight(), r.getY() + 5.0f);
-    p.lineTo(r.getRight(), r.getBottom() - 1.0f);
-    p.lineTo(r.getX(), r.getBottom() - 1.0f);
-    p.closeSubPath();
-    g.strokePath(p, juce::PathStrokeType(1.5f));
-}
-
-void drawResetIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
-{
-    g.setColour(colour);
-    juce::Path p;
-    auto e = r.reduced(2.0f);
-    p.addCentredArc(e.getCentreX(), e.getCentreY(), e.getWidth() * 0.5f, e.getHeight() * 0.5f, 0.0f,
-                    0.6f, juce::MathConstants<float>::twoPi - 0.3f, true);
-    g.strokePath(p, juce::PathStrokeType(1.6f));
-    // arrow head at the start of the arc
-    const float ax = e.getCentreX() + std::sin(0.6f) * e.getWidth() * 0.5f;
-    const float ay = e.getCentreY() - std::cos(0.6f) * e.getHeight() * 0.5f;
-    juce::Path head;
-    head.addTriangle(ax - 3.5f, ay - 3.0f, ax + 3.0f, ay - 0.5f, ax - 1.5f, ay + 3.5f);
-    g.fillPath(head);
-}
-
 void drawUndoIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
 {
     g.setColour(colour);
@@ -253,15 +212,6 @@ void drawCheckCircle(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c
     p.lineTo(c.x + s * 0.55f, c.y - s * 0.4f);
     g.setColour(background);
     g.strokePath(p, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-}
-
-void drawLinkIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
-{
-    g.setColour(colour);
-    auto a = r.removeFromLeft(r.getWidth() * 0.62f).reduced(0.0f, r.getHeight() * 0.25f);
-    auto b = a.translated(r.getWidth() * 0.6f, 0.0f);
-    g.drawRoundedRectangle(a, a.getHeight() * 0.5f, 1.4f);
-    g.drawRoundedRectangle(b, b.getHeight() * 0.5f, 1.4f);
 }
 
 juce::String formatDelayMs(double ms, bool showPlus)
@@ -325,6 +275,11 @@ const alignpro::TrackGroup* UiState::group(int idx) const
     if (idx < 0 || idx >= (int) analysis.groups.size())
         return nullptr;
     return &analysis.groups[(size_t) idx];
+}
+
+bool UiState::hasInstance(int trackId) const
+{
+    return std::any_of(instances.begin(), instances.end(), [trackId](const Instance& i) { return i.id == trackId; });
 }
 
 juce::String UiState::trackName(int trackId) const

@@ -68,6 +68,11 @@ Build (release, ARA build tree):
        set ALIGNPRO_SCREENSHOT=%CD%\build\ara\alignpro-editor.png
        build\ara\plugin\AlignPro_artefacts\Release\Standalone\AlignPro.exe
 
+## Rule: no JUCE objects in statics
+
+A static `PropertiesFile` in the editor made the host process hang on exit (it was destroyed while
+the DLL was being unloaded; found with vst3check). Open such objects when needed instead.
+
 ## Results (2026-09-03, Release, build\ara with ARA SDK 2.3.0, JUCE 9.0.0, MSVC 14.51)
 
 - Builds: `build\ara` (ARA, all targets incl. vst3check + sessionbus_test) and `build\Release`

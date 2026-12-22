@@ -14,11 +14,13 @@ namespace alignpro {
 
 namespace {
 
+bool hasAudio(const TrackCapture& c) { return c.samples != nullptr && c.numSamples > 0; }
+
 size_t commonLength(const std::vector<TrackCapture>& captures) {
     size_t n = 0;
     bool first = true;
     for (auto& c : captures) {
-        if (c.samples == nullptr || c.numSamples == 0) continue;
+        if (! hasAudio(c)) continue;
         n = first ? c.numSamples : std::min(n, c.numSamples);
         first = false;
     }
@@ -123,7 +125,7 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
         if (refIt == indexOfTrack.end()) continue;
         const size_t r = refIt->second;
         const TrackCapture& ref = captures[r];
-        if (ref.samples == nullptr || n == 0) continue;
+        if (! hasAudio(ref) || n == 0) continue;
 
         TrackAnalysis& refTrack = s.tracks[r];
         refTrack.groupIndex = (int)g;
@@ -141,14 +143,13 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
             auto it = indexOfTrack.find(trackId);
             if (it == indexOfTrack.end()) continue;
             const size_t j = it->second;
-            if (captures[j].samples == nullptr) continue;
+            if (! hasAudio(captures[j])) continue;
             work.push_back({g, r, j});
         }
     }
 
     // ---- per-track alignment + spectral correction, in parallel --------------------------------
     const PhaseCorrectionAnalyzer phaseAnalyzer(settings_.phase);
-    std::vector<float> afterScore(captures.size(), 0.0f);
 
     parallelFor(work.size(), [&](size_t k) {
         const WorkItem& w = work[k];
@@ -188,6 +189,7 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
                     for (double e : {2.0, 4.0, 8.0, 16.0})
                         if (t.alignment.delaySamples - e >= -budget) candidates.push_back(e);
             }
+            std::vector<float> base = aligned;
             for (double extra : candidates) {
                 std::vector<float> cand = extra == 0.0 ? aligned
                     : TimeAlignmentAnalyzer::applyDelayOffline(tgt.samples, n, t.alignment.delaySamples - extra,
@@ -203,10 +205,21 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
                     corrected = std::move(out);
                 }
             }
+            // Never apply a phase correction that does not beat plain time alignment.
+            {
+                const float plain = TimeAlignmentAnalyzer::correlationCoefficient(ref.samples, base.data(), nEval);
+                if (!t.correction.sections.empty() && bestScore <= plain + 0.002f) {
+                    t.correction.sections.clear();
+                    t.correction.bandPhaseBefore = phaseAnalyzer.measureBandPhase(ref.samples, base.data(), nEval);
+                    t.correction.bandPhaseAfter  = t.correction.bandPhaseBefore;
+                    aligned = base;
+                    corrected = std::move(base);
+                    bestExtra = 0.0;
+                }
+            }
             if (bestExtra != 0.0) {
                 t.alignment.delaySamples -= bestExtra;
                 t.alignment.delayMs = t.alignment.delaySamples * 1000.0 / sr;
-                t.alignment.correlationAfter = TimeAlignmentAnalyzer::correlationCoefficient(ref.samples, aligned.data(), n);
             }
             if (nEval != n && !t.correction.sections.empty())   // refresh the curve on the full length
                 t.correction.bandPhaseBefore = phaseAnalyzer.measureBandPhase(ref.samples, aligned.data(), n);
@@ -217,12 +230,14 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
         }
 
         // 3. Metering for the UI.
-        const float after = TimeAlignmentAnalyzer::correlationCoefficient(ref.samples, corrected.data(), n);
+        // correlationAfter includes the spectral stage at the user's amount: it is what is heard.
+        if (!t.correction.sections.empty() && settings_.correctionAmount < 0.999f)
+            corrected = PhaseCorrectionAnalyzer::applyOffline(t.correction.sections, aligned.data(), n, sr, settings_.correctionAmount);
+        t.alignment.correlationAfter = TimeAlignmentAnalyzer::correlationCoefficient(ref.samples, corrected.data(), n);
         t.bandCorrelationBefore = multibandCorrelation(ref.samples, tgt.samples, n, sr, 1);
         t.bandCorrelationAfter  = multibandCorrelation(ref.samples, corrected.data(), n, sr, 1);
         t.waveformBefore = excerpt(tgt.samples, n, transientCentre[w.refIndex], excerptLen);
         t.waveformAfter  = excerpt(corrected.data(), n, transientCentre[w.refIndex], excerptLen);
-        afterScore[j] = std::max(after, t.alignment.correlationAfter);
 
         processedStore[j] = std::move(corrected);
         processed[j] = processedStore[j].data();
@@ -233,7 +248,7 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
         const TrackAnalysis& t = s.tracks[w.trackIndex];
         s.requiredLookaheadSamples = std::max(s.requiredLookaheadSamples, -t.alignment.delaySamples);
         sumBefore += t.alignment.correlationBefore;
-        sumAfter  += afterScore[w.trackIndex];
+        sumAfter  += t.alignment.correlationAfter;
     }
     if (!work.empty()) {
         s.globalCorrelationBefore = (float)(sumBefore / (double)work.size());
@@ -253,7 +268,7 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
             s.correlationBefore[i * N + i] = 1.0f;
             s.correlationAfter[i * N + i] = 1.0f;
             for (size_t j = i + 1; j < N; ++j)
-                if (captures[i].samples != nullptr && captures[j].samples != nullptr) pairs.emplace_back(i, j);
+                if (hasAudio(captures[i]) && hasAudio(captures[j])) pairs.emplace_back(i, j);
         }
         const bool haveRelation = relationMatrix != nullptr && relationMatrix->size() == N * N;
         parallelFor(pairs.size(), [&](size_t k) {
@@ -273,6 +288,69 @@ SessionAnalysis AlignmentEngine::finish(const std::vector<TrackCapture>& capture
         });
     }
     return s;
+}
+
+void AlignmentEngine::evaluate(SessionAnalysis& s, const std::vector<TrackCapture>& captures, int onlyTrackId) const {
+    const double sr = settings_.time.sampleRate;
+    const size_t n = commonLength(captures);
+    const size_t N = s.tracks.size();
+    if (n == 0 || N == 0) return;
+
+    std::vector<const TrackCapture*> cap(N, nullptr);
+    std::vector<int> refIndex(N, -1);
+    for (size_t i = 0; i < N; ++i)
+        for (auto& c : captures)
+            if (c.trackId == s.tracks[i].trackId && hasAudio(c)) cap[i] = &c;
+    for (auto& g : s.groups) {
+        int r = -1;
+        for (size_t i = 0; i < N; ++i)
+            if (s.tracks[i].trackId == g.referenceTrackId) r = (int)i;
+        for (int id : g.trackIds)
+            for (size_t i = 0; i < N; ++i)
+                if (s.tracks[i].trackId == id) refIndex[i] = r;
+    }
+
+    const float amount = settings_.enableSpectralCorrection ? settings_.correctionAmount : 0.0f;
+    const bool wantMatrix = s.correlationAfter.size() == N * N;
+    const size_t nPair = std::min(n, (size_t)(sr * 5.0));
+    const PhaseCorrectionAnalyzer phaseAnalyzer(settings_.phase);
+    std::vector<std::vector<float>> processed(N);
+
+    parallelFor(N, [&](size_t i) {
+        if (cap[i] == nullptr) return;
+        TrackAnalysis& t = s.tracks[i];
+        const bool update = onlyTrackId < 0 || t.trackId == onlyTrackId;
+        if (!update && !wantMatrix) return;
+        const size_t len = update ? n : nPair;   // unchanged tracks are only needed for the matrix
+        std::vector<float> aligned = TimeAlignmentAnalyzer::applyDelayOffline(
+            cap[i]->samples, len, t.alignment.delaySamples, t.alignment.polarityInverted);
+        std::vector<float> out = t.correction.sections.empty() || amount <= 0.0f ? aligned
+            : PhaseCorrectionAnalyzer::applyOffline(t.correction.sections, aligned.data(), len, sr, amount);
+        const int r = refIndex[i];
+        if (update && r >= 0 && r != (int)i && cap[(size_t)r] != nullptr) {
+            const float* ref = cap[(size_t)r]->samples;
+            t.alignment.correlationAfter = TimeAlignmentAnalyzer::correlationCoefficient(ref, out.data(), len);
+            t.bandCorrelationAfter = multibandCorrelation(ref, out.data(), len, sr, 1);
+            if (!t.waveformAfter.empty()) {
+                const size_t centre = strongestTransient(ref, n, sr);
+                t.waveformAfter = excerpt(out.data(), len, centre, t.waveformAfter.size());
+            }
+            if (onlyTrackId >= 0) {
+                t.correction.bandPhaseBefore = phaseAnalyzer.measureBandPhase(ref, aligned.data(), len);
+                t.correction.bandPhaseAfter  = phaseAnalyzer.measureBandPhase(ref, out.data(), len);
+            }
+        }
+        processed[i] = std::move(out);
+    });
+
+    if (wantMatrix)
+        for (size_t i = 0; i < N; ++i)
+            for (size_t j = i + 1; j < N; ++j) {
+                if (processed[i].empty() || processed[j].empty()) continue;
+                if (onlyTrackId >= 0 && s.tracks[i].trackId != onlyTrackId && s.tracks[j].trackId != onlyTrackId) continue;
+                s.correlationAfter[i * N + j] = s.correlationAfter[j * N + i] =
+                    TimeAlignmentAnalyzer::correlationCoefficient(processed[i].data(), processed[j].data(), nPair);
+            }
 }
 
 } // namespace alignpro

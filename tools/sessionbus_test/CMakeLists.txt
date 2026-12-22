@@ -30,5 +30,7 @@ target_link_libraries(sessionbus_test PRIVATE
     juce::juce_cryptography   # juce::SHA256, used to verify signed license/activation proofs
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 set_target_properties(sessionbus_test PROPERTIES FOLDER "tools")
-add_test(NAME sessionbus_test COMMAND sessionbus_test)
-set_tests_properties(sessionbus_test PROPERTIES TIMEOUT 600)
+# Two independent processes, so ctest -j runs them side by side.
+add_test(NAME sessionbus_test COMMAND sessionbus_test stress)
+add_test(NAME session_features_test COMMAND sessionbus_test features)
+set_tests_properties(sessionbus_test session_features_test PROPERTIES TIMEOUT 600)

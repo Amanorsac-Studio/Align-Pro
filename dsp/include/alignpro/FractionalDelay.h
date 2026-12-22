@@ -1,6 +1,7 @@
-// Agent A - Real-time fractional delay line (Farrow-structured Lagrange interpolator).
+// Agent A - Real-time fractional delay line (windowed sinc; Lagrange below 16 samples).
 // RT-SAFE after prepare(): no allocation, no locks in setDelaySamples()/process().
 #pragma once
+#include "SincInterpolator.h"
 #include <vector>
 
 namespace alignpro {
@@ -31,6 +32,7 @@ private:
     double targetDelay_   = 0.0;
     double smoothCoeff_   = 0.0;
     int    maxDelay_      = 0;
+    const SincInterpolator* sinc_ = nullptr;
 };
 
 } // namespace alignpro

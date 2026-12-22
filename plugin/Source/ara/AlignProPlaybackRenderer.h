@@ -17,6 +17,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <alignpro/SincInterpolator.h>
 #include <vector>
 
 namespace alignpro_plugin {
@@ -51,15 +52,23 @@ public:
         double delayOverrideSamples = 0.0;
         bool   polarityInvert       = false;
         float  amount               = 0.0f;
+        /// This track's own result. Preferred over the one stored on the audio source: it also
+        /// covers clips added after the analysis and files shared by two tracks.
+        bool   hasResult            = false;
+        double resultDelaySamples   = 0.0;
+        bool   resultPolarity       = false;
     };
     void setLiveParams(const LiveParams& p) noexcept { live_ = p; }
+    /// Audio thread: all-pass sections belonging to LiveParams::hasResult.
+    void setLiveSections(const alignpro::AllpassSection* sections, int count) noexcept;
 
-    /// Message thread: the audio source of the first assigned region (analysis capture), or null.
-    AlignProAudioSource* primaryAudioSource() const;
     /// Message thread: all distinct audio sources of the assigned regions.
     std::vector<AlignProAudioSource*> audioSources() const;
-    /// Message thread: sample offset (in source samples) of the first region's start.
-    juce::int64 primaryRegionStartInSource() const;
+    // Message thread: the raw audio of this track by song position (samples at hostRate). They use
+    // private readers, so the audio thread's readers are never touched.
+    juce::Range<juce::int64> timelineRange(double hostRate) const;
+    bool readTimeline(double hostRate, juce::int64 from, juce::int64 length, std::vector<float>& mono) const;
+    void probeTimeline(double hostRate, juce::int64 from, juce::int64 step, int count, std::vector<float>& rms) const;
 
     // ---- juce::ARARenderer -------------------------------------------------------------------
     void prepareToPlay(double sampleRate, int maximumSamplesPerBlock, int numChannels,
@@ -101,18 +110,29 @@ private:
         std::unique_ptr<juce::ARAAudioSourceReader> reader;
         std::array<TrackProcessor, 2> chain;
         AlignmentState state;
-        int            appliedVersion = -1;
+        int            appliedVersion = -1;       ///< version of the source's own state
+        int            appliedLiveVersion = -1;   ///< liveSectionsVersion_ in the chain, -1 = source's
+        double         ratio = 1.0;               ///< source rate / host rate
+        std::unique_ptr<alignpro::SincInterpolator> lowpass;   ///< only for sources above the host rate
+        bool           started = false;
+        double         delay = 0.0;               ///< delay of the previous block (cross-fade source)
     };
 
     void rebuildSlots();      ///< message thread; takes slotLock_
     void clearSlots();        ///< message thread; caller holds slotLock_
     void renderSlot(Slot& slot, juce::AudioBuffer<float>& out, juce::int64 blockStart, int numCh) noexcept;
+    /// Reads num samples of the slot at song position start, delayed by `delay`, into dst.
+    bool readSlot(Slot& slot, double delay, juce::int64 start, int num, int numCh, juce::AudioBuffer<float>& dst) noexcept;
 
     juce::SpinLock                      slotLock_;
     std::vector<std::unique_ptr<Slot>>  slots_;
     std::vector<AlignProAudioSource*>   listenedSources_;
-    juce::AudioBuffer<float>            readBuffer_;   // 2 x (maxBlock + 3)
+    juce::AudioBuffer<float>            readBuffer_;   // 2 x (maxBlock * highest ratio + taps)
     juce::AudioBuffer<float>            slotBuffer_;   // 2 x maxBlock
+    juce::AudioBuffer<float>            fadeBuffer_;   // 2 x maxBlock
+    std::array<alignpro::AllpassSection, TrackProcessor::kMaxSections> liveSections_ {};
+    int                                 numLiveSections_ = 0;
+    int                                 liveSectionsVersion_ = 0;
 
     double sampleRate_  = 48000.0;
     int    maxBlock_    = 0;

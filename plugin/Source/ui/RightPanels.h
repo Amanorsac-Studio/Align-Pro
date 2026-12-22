@@ -1,5 +1,5 @@
-// Right column panels: Phase Correction (amount gauge + Auto/Manual), Delay Override,
-// Reference Track, Polarity, Listen before/after. Bottom bar: status line + BYPASS.
+// Result panel (plain-language outcome + session phase match), Compare bar (Before / After for the
+// whole session), and the Advanced column: selected-track inspector and phase correction amount.
 #pragma once
 #include "AmountGauge.h"
 #include "HeaderBar.h"
@@ -13,133 +13,85 @@ public:
     SegmentToggle(juce::String left, juce::String right);
     void resized() override;
     void paint(juce::Graphics&) override;
-    void setRightSelected(bool right, juce::NotificationType notify = juce::dontSendNotification);
-    bool isRightSelected() const { return right_.getToggleState(); }
+    void setRightSelected(bool right);
     void setTooltips(const juce::String& left, const juce::String& right);
     std::function<void(bool rightSelected)> onChange;
 private:
     juce::TextButton left_, right_;
 };
 
+/// "3 mics aligned" + one line of advice on the left, session phase match before -> after on the
+/// right. Before the first analysis it says what to do next.
+class ResultPanel final : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {
+public:
+    enum class Icon { Idle, Ready, Busy, Good, Warning };
+    struct Content {
+        Icon icon = Icon::Idle;
+        juce::String headline, detail;
+        float progress = -1.0f;      ///< 0..1 draws a progress line, < 0 none
+        bool  hasNumbers = false;
+        float before = 0.0f, after = 0.0f;
+        bool operator==(const Content& o) const
+        {
+            return icon == o.icon && headline == o.headline && detail == o.detail && progress == o.progress
+                && hasNumbers == o.hasNumbers && before == o.before && after == o.after;
+        }
+    };
+    ResultPanel();
+    void setContent(Content c);
+    void paint(juce::Graphics&) override;
+private:
+    void timerCallback() override;
+    Content content_;
+    float spin_ = 0.0f;
+};
+
+/// Before / After for every track of the session at once.
+class ComparePanel final : public juce::Component {
+public:
+    ComparePanel();
+    void resized() override;
+    void paint(juce::Graphics&) override;
+    void setState(bool before, bool available);
+    std::function<void(bool before)> onListenChanged;
+private:
+    SegmentToggle toggle_ { "Before", "After" };
+    bool before_ = false, available_ = false;
+};
+
+/// Advanced: amount of spectral phase correction.
 class ControlPanel final : public PanelComponent {
 public:
     explicit ControlPanel(juce::RangedAudioParameter& amountParam);
     void resized() override;
     AmountGauge gauge;
-    SegmentToggle modeToggle { "Auto", "Manual" };
+private:
+    void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
 };
 
-class DelayOverridePanel final : public PanelComponent {
+/// Advanced: everything that can be set by hand for the selected mic.
+class InspectorPanel final : public PanelComponent {
 public:
-    explicit DelayOverridePanel(UiState& state);
+    explicit InspectorPanel(UiState& state);
     void resized() override;
     void refresh();
     std::function<void(int trackId, double ms)> onDelayChanged;
-    /// Single click on the value box: the override was reset to 0 ms (for feedback).
-    std::function<void()> onDelayReset;
+    std::function<void(int trackId, bool inverted)> onPolarityToggled;
+    std::function<void(int groupIdx, int trackId)> onSetReference;
 private:
-    /// Value box: single click = reset to 0 ms, double-click = type a value.
-    class ClickLabel final : public juce::Label, private juce::Timer {
-    public:
-        std::function<void()> onSingleClick;
-        void mouseUp(const juce::MouseEvent& e) override
-        {
-            juce::Label::mouseUp(e);
-            // wait for a possible second click before treating it as a reset
-            if (isEnabled() && ! isBeingEdited() && e.mouseWasClicked() && e.getNumberOfClicks() == 1)
-                startTimer(260);
-        }
-        void mouseDoubleClick(const juce::MouseEvent& e) override
-        {
-            stopTimer();
-            juce::Label::mouseDoubleClick(e);
-        }
-    private:
-        void timerCallback() override
-        {
-            stopTimer();
-            if (! isBeingEdited() && onSingleClick)
-                onSingleClick();
-        }
-    };
     void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
     void nudge(double direction);
     void commitText();
-    double currentMs() const;
+    bool editable() const;
+    double sampleRate() const { return state_.analysis.sampleRate > 0.0 ? state_.analysis.sampleRate : 48000.0; }
     UiState& state_;
-    juce::Label trackLabel_;
-    ClickLabel valueBox_;
+    juce::Label valueBox_;
     IconButton down_ { IconButton::Icon::ChevronLeft };
     IconButton up_ { IconButton::Icon::ChevronRight };
-    juce::ComboBox units_;
-    juce::TextButton linkButton_;
+    juce::TextButton units_ { "ms" }, polarity_ { "Flip polarity" }, reference_ { "Use as reference" };
 };
 
-class ReferenceTrackPanel final : public PanelComponent {
-public:
-    explicit ReferenceTrackPanel(const UiState& state);
-    void resized() override;
-    void refresh();
-    std::function<void(int groupIdx, int trackId)> onReferenceChosen;
-private:
-    void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
-    const UiState& state_;
-    juce::ComboBox combo_;
-    std::vector<int> ids_;
-    juce::String caption_;
-};
-
-class PolarityPanel final : public PanelComponent {
-public:
-    explicit PolarityPanel(const UiState& state);
-    void resized() override;
-    void refresh();
-    std::function<void(int trackId, bool inverted)> onToggled;
-private:
-    class PolarityButton final : public juce::Button {
-    public:
-        PolarityButton() : juce::Button("Invert Polarity") {}
-        void paintButton(juce::Graphics&, bool, bool) override;
-    };
-    const UiState& state_;
-    PolarityButton button_;
-};
-
-class ListenPanel final : public juce::Component {
-public:
-    explicit ListenPanel(juce::RangedAudioParameter& listenBeforeParam);
-    void resized() override;
-    void paint(juce::Graphics&) override;
-    /// User clicked Before / After (not fired for host automation).
-    std::function<void(bool before)> onListenChanged;
-private:
-    juce::ParameterAttachment attachment_;
-    SegmentToggle toggle_ { "Before", "After" };
-    IconButton icon_ { IconButton::Icon::Sliders };
-};
-
-class StatusBar final : public juce::Component, private juce::Timer {
-public:
-    explicit StatusBar(juce::RangedAudioParameter& bypassParam);
-    void resized() override;
-    void paint(juce::Graphics&) override;
-    void setStatus(juce::String line1, juce::String line2, bool ok);
-    /// While analysing the status icon becomes a spinning ring.
-    void setAnalysing(bool analysing);
-    /// User clicked BYPASS (not fired for host automation).
-    std::function<void(bool bypassed)> onBypassChanged;
-private:
-    void timerCallback() override;
-    juce::ParameterAttachment attachment_;
-    juce::TextButton bypass_ { "BYPASS" };
-    juce::String line1_ { "Ready" }, line2_ { "Press ALIGN ALL to analyse the session" };
-    bool ok_ = false;
-    bool analysing_ = false;
-    float spin_ = 0.0f;
-};
-
-/// Small transient message at the bottom centre of the editor ("Reference: Kick In").
-/// Shown for ~1.5 s, then fades out.
+/// Small transient message above the bottom row ("Reference: Kick In").
 class Toast final : public juce::Component, private juce::Timer {
 public:
     Toast();

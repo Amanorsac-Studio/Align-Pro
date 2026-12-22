@@ -2,6 +2,8 @@
 // Farrow-structured 3rd-order Lagrange interpolation; the four taps sit at integer delays
 // base..base+3 and the polynomial is evaluated at t = delay - (base + 1), i.e. t in [0, 1)
 // normally and t in [-1, 0) only when the delay is below one sample (base clamped to 0).
+// Delays of 16 samples and more (the normal case: the plugin adds its lookahead) use the 32-tap
+// windowed sinc instead, which stays flat to the top of the audible range.
 // Delay changes are smoothed with a one-pole (~5 ms) per sample. No allocation after prepare().
 #include "alignpro/FractionalDelay.h"
 
@@ -13,7 +15,7 @@ namespace alignpro {
 void FractionalDelayLine::prepare(double sampleRate, int maxDelaySamples, int maxBlockSize)
 {
     maxDelay_ = std::max(0, maxDelaySamples);
-    const int needed = maxDelay_ + std::max(1, maxBlockSize) + 8;
+    const int needed = maxDelay_ + std::max(1, maxBlockSize) + SincInterpolator::kTaps;
     int size = 16;
     while (size < needed) size <<= 1;
     buffer_.assign((size_t)size, 0.0f);
@@ -23,6 +25,7 @@ void FractionalDelayLine::prepare(double sampleRate, int maxDelaySamples, int ma
     constexpr double kSmoothSeconds = 0.005;
     smoothCoeff_ = 1.0 - std::exp(-1.0 / (kSmoothSeconds * sr));
 
+    sinc_         = &SincInterpolator::fullBand();
     writePos_     = 0;
     currentDelay_ = 0.0;
     targetDelay_  = 0.0;
@@ -51,6 +54,8 @@ void FractionalDelayLine::process(float* buffer, int numSamples)
     if (buffer_.empty()) return;   // not prepared: pass through
 
     float* buf = buffer_.data();
+    float  coeffs[SincInterpolator::kTaps];
+    double coeffsFor = -1.0;   // fractional position the coefficients were computed for
     for (int n = 0; n < numSamples; ++n) {
         buf[writePos_] = buffer[n];
 
@@ -60,6 +65,21 @@ void FractionalDelayLine::process(float* buffer, int numSamples)
         else                        currentDelay_ += smoothCoeff_ * diff;
 
         const double d = currentDelay_;
+        if (d >= (double)SincInterpolator::kAfter) {
+            // Read position = writePos_ - d, i.e. sample (writePos_ - ceil(d)) plus frac.
+            const int    back = (int)std::ceil(d);
+            const double frac = (double)back - d;
+            if (frac != coeffsFor) {
+                sinc_->coefficients(frac, coeffs);
+                coeffsFor = frac;
+            }
+            const int first = writePos_ - back - SincInterpolator::kBefore;
+            float acc = 0.0f;
+            for (int k = 0; k < SincInterpolator::kTaps; ++k) acc += buf[(first + k) & mask_] * coeffs[k];
+            buffer[n] = acc;
+            writePos_ = (writePos_ + 1) & mask_;
+            continue;
+        }
         int base = (int)std::floor(d) - 1;
         if (base < 0) base = 0;
         const double t = d - (double)(base + 1);

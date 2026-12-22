@@ -1,8 +1,8 @@
 // SessionBus - process-wide coordinator for the per-track plugin instances (ARCHITECTURE.md, D1).
 //
 // Instances register with a unique id, the host track name and their sample rate, plus a
-// snapshot function that copies their capture ring into a vector (called OFF the audio thread).
-// requestAlignAll() gathers every capture, runs alignpro::AlignmentEngine on a background
+// CaptureSource the bus reads audio from (called OFF the audio thread). requestAlignAll() lines
+// every capture up on the song timeline, runs alignpro::AlignmentEngine on a background
 // thread and publishes the SessionAnalysis behind a mutex + version counter. Listeners are
 // notified on the message thread. Manual overrides edit the stored analysis and re-notify.
 //
@@ -35,11 +35,35 @@ namespace alignpro_plugin {
 
 class SessionBus : private juce::Thread {
 public:
-    using SnapshotFn = std::function<void(std::vector<float>& out)>;
+    /// Audio of one live (non-ARA) capture. `timed` = `start` is the song position (samples) of
+    /// samples[0], which lets the bus line captures up that were copied a few blocks apart.
+    struct Capture {
+        std::vector<float> samples;
+        juce::int64        start = 0;
+        bool               timed = false;
+    };
+    /// What an instance could contribute to an analysis right now (UI guidance).
+    struct CaptureStatus {
+        bool  ara       = false;   ///< audio is read straight from the DAW's regions
+        float seconds   = 0.0f;    ///< audio available
+        bool  hasSignal = false;   ///< anything above -80 dBFS heard (always true for ARA)
+    };
+    /// Implemented by the processor. Called on the message thread, never on the audio thread.
+    struct CaptureSource {
+        virtual ~CaptureSource() = default;
+        virtual CaptureStatus captureStatus() const = 0;
+        virtual void snapshotLive(Capture& out) const = 0;
+        /// ARA only: song range covered by this track's regions; false when not bound to ARA.
+        virtual bool offlineRange(juce::Range<juce::int64>& out) const = 0;
+        /// ARA only: RMS of a short probe at from, from + step, ... (count values).
+        virtual void probeOffline(juce::int64 from, juce::int64 step, int count, std::vector<float>& rms) const = 0;
+        /// ARA only: mono mix of the regions between from and from + length (silence in gaps).
+        virtual bool readOffline(juce::int64 from, juce::int64 length, std::vector<float>& out) const = 0;
+    };
 
-    /// Longest capture an instance may hand to the analysis (the ARA path reads region content
-    /// up to this length; the live capture ring is AlignProProcessor::kCaptureSeconds).
-    static constexpr double kMaxCaptureSeconds = 30.0;
+    /// Length of the excerpt analysed in ARA hosts (the busiest part of the song is chosen); the
+    /// live capture ring is AlignProProcessor::kCaptureSeconds.
+    static constexpr double kOfflineSeconds = 15.0;
 
     struct Listener {
         virtual ~Listener() = default;
@@ -47,6 +71,9 @@ public:
         virtual void sessionAnalysisChanged() = 0;
         /// Global amount / bypass / listen flags or the instance list changed. Message thread.
         virtual void sessionSettingsChanged() {}
+        /// A session-wide control was moved in some editor: every instance sets its own parameter
+        /// (real value, not normalised). Message thread, synchronous.
+        virtual void sessionParameterRequested(const juce::String& /*parameterID*/, float /*value*/) {}
     };
 
     struct InstanceInfo {
@@ -62,7 +89,7 @@ public:
     static SessionBus& get();
 
     // ---- instance registry (message thread / constructor) -----------------------------------
-    int  registerInstance(SnapshotFn snapshot, double sampleRate);
+    int  registerInstance(const CaptureSource* source, double sampleRate);
     void unregisterInstance(int id);
     /// byUser = true: rename typed in the UI (sticky). byUser = false: host-provided name,
     /// ignored when the user already named the track. `source` tags InstanceInfo::nameSource
@@ -73,9 +100,13 @@ public:
     std::string nameSource(int id) const;
     void setInstanceSampleRate(int id, double sampleRate);
     std::vector<InstanceInfo> instances() const;
+    /// (instance id, status) of every registered instance.
+    std::vector<std::pair<int, CaptureStatus>> captureStatus() const;
+    /// Sets a parameter on every instance (Before / After, amount, analysis settings, presets).
+    void broadcastParameter(const juce::String& parameterID, float value);
 
     // ---- analysis --------------------------------------------------------------------------
-    /// Gather captures (calls every snapshot fn on the calling thread), then analyse on the
+    /// Gather captures (reads every CaptureSource on the calling thread), then analyse on the
     /// background thread. Returns false if an analysis is already running.
     bool requestAlignAll(const alignpro::EngineSettings& settings);
     bool isAnalysing() const { return analysing_.load(); }
@@ -87,6 +118,24 @@ public:
     /// Replace the whole analysis (demo data, state restore). Notifies.
     void setAnalysis(alignpro::SessionAnalysis analysis);
     void clearAnalysis();
+    /// Tracks that delivered no usable audio to the last ALIGN ALL.
+    std::vector<int> tracksWithoutAudio() const;
+    /// Recomputes the "after" numbers for a new correction amount (0..1; 0 = spectral stage off).
+    void refreshMeasurements(float amount01);
+
+    // ---- project save / load ----------------------------------------------------------------
+    /// One track's share of the analysis, saved by its instance so that groups and results come
+    /// back when the project is reopened.
+    struct TrackRecord {
+        bool valid = false;            ///< false = this track has no result
+        alignpro::AlignmentResult alignment;
+        std::vector<alignpro::AllpassSection> sections;
+        std::string groupUid, groupName;   ///< empty uid = in no group
+        bool isReference = false, manualReference = false;
+    };
+    TrackRecord describeTrack(int trackId) const;
+    /// Any thread. Merges the record into the current analysis (replacing the track's old one).
+    void restoreTrack(int trackId, const TrackRecord& record, double sampleRate);
     /// Clears the analysis, every group, the manual-reference flags and the kept captures.
     void resetSession();
 
@@ -95,6 +144,8 @@ public:
     /// True when the user chose the reference of this group (setReference); cleared by a fresh
     /// ALIGN ALL. One flag per group, in SessionAnalysis::groups order.
     std::vector<bool> manualReferenceFlags() const;
+    /// groupIdx kNewGroup creates a group for the track (one undo step).
+    static constexpr int kNewGroup = -1;
     void moveTrackToGroup(int trackId, int groupIdx);
     void removeTrackFromGroups(int trackId);
     int  addGroup();
@@ -152,7 +203,7 @@ private:
 
     struct Instance {
         InstanceInfo info;
-        SnapshotFn   snapshot;
+        const CaptureSource* source = nullptr;
     };
 
     mutable std::mutex     registryMutex_;
@@ -171,10 +222,20 @@ private:
         std::vector<std::vector<float>> buffers;
         std::vector<alignpro::TrackCapture> captures;
         alignpro::EngineSettings settings;
-        /// When non-empty the engine runs analyzeWithGroups() (manual override re-analysis).
+        /// manual = run analyzeWithGroups() with `groups` instead of grouping automatically.
+        bool manual = false;
         std::vector<alignpro::TrackGroup> groups;
     };
+    /// Fills job.buffers / job.captures, lined up on the timeline and cut to equal length.
+    void gatherCaptures(Job& job);
+    /// Points job.captures at job.buffers (empty buffer = no audio).
+    static void linkCaptures(Job& job);
+    /// Shifts a group so its reference sits at 0 ms / normal polarity; relations are unchanged.
+    static void rebaseGroup(alignpro::SessionAnalysis& a, const alignpro::TrackGroup& g);
+    /// Re-measures one track (or all: -1) of `a` from the kept captures, if there are any.
+    void remeasure(alignpro::SessionAnalysis& a, int trackId) const;
     std::unique_ptr<Job> job_;
+    std::vector<int>     noAudio_;   ///< guarded by analysisMutex_
     /// Captures + settings of the last completed analysis, kept so manual regrouping can be
     /// re-analysed without a new capture pass.
     std::shared_ptr<Job> lastJob_;

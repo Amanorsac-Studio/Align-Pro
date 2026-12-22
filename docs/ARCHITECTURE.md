@@ -36,11 +36,14 @@ Why:
 How:
 - `SessionBus` is a singleton. Instances register on construction with a unique id and the host
   track name (`AudioProcessor::updateTrackProperties`), and unregister on destruction.
-- Each instance owns a capture ring (default 10 s, max 30 s, allocated in `prepareToPlay`).
+- Each instance owns a capture ring (10 s, allocated in `prepareToPlay`). It only
+  records while the transport runs, so stopping never overwrites the performance with silence.
 - "Align All" from any instance snapshots every registered instance's capture (off the audio
   thread), runs `alignpro::AlignmentEngine::analyze` on a background thread, and publishes the
   `SessionAnalysis`. Each instance then pulls its own `TrackAnalysis` and pushes delay, polarity
   and all-pass sections to its RT processor.
+- Before / After, amount, presets and analysis settings apply to every instance
+  (`SessionBus::broadcastParameter`); each instance saves its own result and group membership.
 - Every editor shows the full session (groups, all tracks) from the shared `SessionAnalysis`.
 - The Standalone build hosts one instance; multi-file offline work is the CLI's job.
 
@@ -57,7 +60,8 @@ Auto-Align 2 latency complaint in the research report.
 - Search window +/-20 ms default (close mics); user-adjustable up to +/-100 ms for room mics.
 - Sub-sample refinement: windowed sinc (default), parabolic and phase-slope selectable for tests.
 - Polarity: evaluate the correlation peak for both polarities; pick the larger magnitude.
-- Rendering: `FractionalDelayLine`, Farrow-structured 3rd-order Lagrange, RT-safe, smoothed.
+- Rendering: `FractionalDelayLine`, 32-tap windowed sinc (3rd-order Lagrange below 16 samples of delay),
+  RT-safe, smoothed.
 - Acceptance (tests/test_time_alignment.cpp): injected 3.7-sample delay recovered within 0.1 sample;
   inverted polarity flagged.
 
@@ -121,7 +125,8 @@ ARA entry points; hosts that do not speak ARA simply load the plain plugin.
 - Zero latency for negative delays: output sample `i` of a block starting at song position `p` is
   source sample `p + i + (regionStartInSource - regionStartInSong) - delay`. The integer part of the
   delay moves the read position (a negative delay reads *later* source samples), the fractional
-  part is a 3rd-order Lagrange interpolation over `n + 3` samples read around the block. Reads may
+  part is a 32-tap windowed-sinc interpolation, which also resamples files recorded at another
+  rate. A changed delay is cross-faded over one block. Reads may
   extend past the region's trimmed edges into the underlying source, so content shifts under
   fixed region boundaries. Reported latency is 0 when bound to ARA; the lookahead parameter is
   ignored in that mode. |delay| is clamped to 1 s.
@@ -135,12 +140,12 @@ ARA entry points; hosts that do not speak ARA simply load the plain plugin.
 `pullOwnResult` still feeds the non-ARA atomics and, when bound, also writes the `AlignmentState`
 into every audio source of its regions and notifies the host (`samplesAreAffected`).
 
-**Analysis capture**: the SessionBus `SnapshotFn` of an ARA-bound instance reads the first
-playback region's audio source (mono mix of all channels, from the region start, up to
-`SessionBus::kMaxCaptureSeconds` = 30 s) with a *separate* `ARAAudioSourceReader` created on
-the message thread, so the RT reader is never touched. Requires the host to have granted sample
-access (all major hosts do outside of edits); otherwise the capture is empty and the track is
-skipped by the engine.
+**Analysis capture**: `SessionBus::CaptureSource` (implemented by the processor). For ARA-bound
+instances the bus probes the level of every track along the song, picks the busiest
+`kOfflineSeconds` (15 s), and reads that same song window from every track's regions, with
+*separate* `ARAAudioSourceReader`s on the message thread so the RT reader is never touched. Live
+instances report the song position of their capture; the bus cuts all captures at a common
+position. Tracks without audio are listed in `tracksWithoutAudio()` and left alone.
 
 **Testing in hosts** (the ARA instance must be inserted as an ARA effect, not a plain VST3)
 - Reaper (6.x+, ARA enabled by default): FX browser -> right-click AlignPro (VST3) -> "Add as ARA
@@ -162,12 +167,8 @@ skipped by the engine.
 
 **Known gaps**
 - No editor renderer / audition preview (the host's own preview is used), no ARA editor view.
-- No sample-rate conversion: a region whose source rate differs from the session rate renders
-  silence. Playback regions with time-stretch are not supported (the factory reports
+- Playback regions with time-stretch are not supported (the factory reports
   `kARAPlaybackTransformationNoChanges`, so hosts will not ask for it).
-- Delay changes (new analysis, override slider) jump the read position without a crossfade.
-- Capture for analysis is the *first* region's source only; regions of the same track from other
-  sources still get the same alignment result.
 
 ## D6. Python prototypes (Agent F): replaced by C++ synthetic-signal tests for now
 

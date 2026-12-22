@@ -1,4 +1,4 @@
-AlignPro 0.1.0 (Windows x64) - multi-mic time & phase alignment
+AlignPro 1.0.1 (Windows x64) - multi-mic time & phase alignment
 ================================================================
 
 INSTALL
@@ -14,18 +14,18 @@ HOW TO USE IN A DAW (VST3)
      (e.g. Kick In, Kick Out, Sub Kick, Snare Top, Snare Bottom, OH L, OH R, Room).
      Each instance shows the whole session; they talk to each other inside the DAW.
   2. Play the loudest, most representative section for at least 10 seconds
-     (the plugin listens and keeps the last 10 s).
+     (the plugin listens while the song plays and keeps the last 10 s).
   3. Press ALIGN ALL in any instance. Tracks are auto-grouped by correlation
      (and track names), each group is aligned to its earliest-arriving mic,
      polarity is flipped where needed, and residual phase is rotated with
      all-pass filters.
-  4. Use the Amount gauge (default 80 %) to dial the spectral correction back if
-     the kit starts to sound smaller; use LISTEN Before/After and BYPASS to A/B.
-  5. Right-click a track row to change the group reference or move it to another
-     group; use DELAY OVERRIDE / INVERT POLARITY for manual nudges.
+  4. Switch between Before and After to compare. It changes every track at once.
+  5. If a mic is in the wrong group, drag it to the right one.
+  6. Click Advanced for manual control: exact delay, polarity, reference mic and
+     the amount of phase correction (default 80 %).
 
-  Latency: the plugin reports 20 ms of lookahead (adjustable via the Lookahead
-  parameter) so that tracks can be advanced as well as delayed. Your DAW's
+  Latency: the plugin reports 20 ms of lookahead (gear menu > Longest
+  delay) so that tracks can be advanced as well as delayed. Your DAW's
   plugin delay compensation keeps everything in time.
 
 OFFLINE / TESTING WITH FILES (aligncli)

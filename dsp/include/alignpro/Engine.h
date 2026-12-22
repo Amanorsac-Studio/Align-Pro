@@ -17,6 +17,9 @@ struct EngineSettings {
     PhaseCorrectionSettings phase;
     GroupingSettings        grouping;
     bool   enableSpectralCorrection = true;
+    /// User correction amount (0..1) the "after" numbers are computed with, so the meters show what
+    /// is actually rendered.
+    float  correctionAmount = 1.0f;
     /// Length of the waveform excerpt (per track, before/after) exported for the UI, in ms.
     double waveformExcerptMs = 40.0;
 };
@@ -72,6 +75,12 @@ public:
     /// Re-run alignment only, with user-provided groups/references (manual override path).
     SessionAnalysis analyzeWithGroups(const std::vector<TrackCapture>& captures,
                                       const std::vector<TrackGroup>& groups) const;
+
+    /// Recomputes every "after" value (correlation, waveforms, phase curve, pair matrix, session
+    /// mean) from the delays / polarities / sections already stored in `s`, e.g. after a manual edit
+    /// or an amount change. onlyTrackId >= 0 limits the work to that track. Captures are matched by
+    /// track id; tracks without a capture keep their values.
+    void evaluate(SessionAnalysis& s, const std::vector<TrackCapture>& captures, int onlyTrackId = -1) const;
 
 private:
     SessionAnalysis finish(const std::vector<TrackCapture>& captures, const std::vector<TrackGroup>& groups,

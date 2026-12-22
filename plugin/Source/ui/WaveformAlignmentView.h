@@ -11,11 +11,15 @@ class WaveformAlignmentView final : public PanelComponent {
 public:
     explicit WaveformAlignmentView(const UiState& state);
     void resized() override;
+    /// Call when the UiState changed.
+    void refresh();
     void setZoomed(bool z);
     bool isZoomed() const { return zoomed_; }
 private:
     void paintContent(juce::Graphics&, juce::Rectangle<int>) override;
     void paintTitleExtras(juce::Graphics&, juce::Rectangle<int>) override;
+    /// First-run guidance: insert, play (not needed with ARA), align.
+    void paintSteps(juce::Graphics&, juce::Rectangle<int>);
     const UiState& state_;
     juce::TextButton zoom1_ { "x1" }, zoom4_ { "x4" };
     bool zoomed_ = false;

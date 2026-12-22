@@ -17,6 +17,17 @@ struct AlignmentState {
     bool   polarityInverted = false;
     int    numSections      = 0;
     std::array<alignpro::AllpassSection, TrackProcessor::kMaxSections> sections {};
+
+    bool operator==(const AlignmentState& o) const
+    {
+        if (valid != o.valid || delaySamples != o.delaySamples || polarityInverted != o.polarityInverted || numSections != o.numSections)
+            return false;
+        for (size_t i = 0; i < (size_t) numSections; ++i)
+            if (sections[i].frequencyHz != o.sections[i].frequencyHz || sections[i].q != o.sections[i].q
+                || sections[i].order != o.sections[i].order || sections[i].rotationRad != o.sections[i].rotationRad)
+                return false;
+        return true;
+    }
 };
 
 /// ARA audio source + alignment state. Written on the message thread (analysis result, archive

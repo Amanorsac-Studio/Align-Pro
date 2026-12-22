@@ -1,4 +1,21 @@
-# AlignPro UI Brief (from the "ALIGN PRO" mockup)
+# AlignPro UI Brief
+
+## Current layout (simple by default, 1280 x 800)
+
+The window answers three questions: which mics belong together, did it work, how does it sound.
+- Left: track groups, and the one main button, ALIGN ALL.
+- Top centre: result panel. Before the first run it says what to do next; afterwards it says what
+  happened in plain words, with the session phase match before and after.
+- Centre: waveforms of the selected group (three-step guide while empty). Bottom: Before / After
+  for the whole session.
+- **Advanced** (header toggle, remembered per computer) adds the Phase and Matrix views, the
+  selected-track inspector (delay, polarity, reference), the correction amount and "Add group".
+- Presets, analysis settings, start over and the license live in the gear menu.
+Rule: a control appears once. Anything not needed for a normal run belongs in Advanced or the gear.
+
+The colours below still apply. The layout sections describe the original mockup and are history.
+
+# Original brief (from the "ALIGN PRO" mockup)
 
 Target look: dark, modern, dense but calm. Near-black navy background (#0B1220-ish), slightly
 lighter panels (#111A2B) with 1 px borders (#1E2A3D), rounded corners (6-8 px). Primary accent

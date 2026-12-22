@@ -81,16 +81,21 @@ void AmountGauge::mouseDrag(const juce::MouseEvent& e)
     attachment_.setValueAsPartOfGesture(juce::jlimit(0.0f, 100.0f, dragStartValue_ + delta));
 }
 
-void AmountGauge::mouseUp(const juce::MouseEvent&) { attachment_.endGesture(); }
+void AmountGauge::mouseUp(const juce::MouseEvent&) {
+    attachment_.endGesture();
+    if (onCommitted) onCommitted(value_);
+}
 
 void AmountGauge::mouseDoubleClick(const juce::MouseEvent&)
 {
     attachment_.setValueAsCompleteGesture(param_.convertFrom0to1(param_.getDefaultValue()));
+    if (onCommitted) onCommitted(value_);
 }
 
 void AmountGauge::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
     attachment_.setValueAsCompleteGesture(juce::jlimit(0.0f, 100.0f, value_ + w.deltaY * 20.0f));
+    if (onCommitted) onCommitted(value_);
 }
 
 } // namespace alignpro_plugin

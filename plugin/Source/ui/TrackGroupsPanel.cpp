@@ -1,4 +1,5 @@
 #include "TrackGroupsPanel.h"
+#include <cmath>
 
 namespace alignpro_plugin {
 
@@ -6,7 +7,7 @@ using namespace theme;
 
 namespace {
 constexpr int kTitleH   = 38;
-constexpr int kCaptionH = 34;
+constexpr int kCaptionH = 22;
 constexpr int kHeaderH  = 52;
 constexpr int kSectionH = 34;
 constexpr int kRowH     = 40;
@@ -14,13 +15,12 @@ constexpr int kCardGap  = 10;
 constexpr int kCardPad  = 8;
 
 const char* const kPanelInfo =
-    "TRACK GROUPS\nA group = the mics of one source (e.g. kick in / kick out / sub kick). Every group is aligned "
-    "to its reference mic; groups are found automatically by correlation and can be edited by hand.\n"
-    "Click a track to inspect it. Double-click a name to rename it. Right-click a track for reference / group "
-    "options, right-click a group to rename or remove it. Drag a track onto a group card to move it.";
+    "TRACK GROUPS\nA group is a set of mics that hear the same source. AlignPro finds the groups by listening. "
+    "In each group one mic is the reference and the others are moved to line up with it.\n"
+    "Click a track to see it. Double-click a name to rename it. Right-click for more, or drag a track to another group.";
 const char* const kReferenceTip =
-    "Reference: the other mics in this group are aligned to this one. Auto-selected = earliest arrival. "
-    "Right-click a track to make it the reference.";
+    "The other mics in this group line up with this one. AlignPro picks the mic the sound reaches first; "
+    "right-click another track to use that one instead.";
 } // namespace
 
 TrackGroupsPanel::TrackGroupsPanel(const UiState& state) : state_(state)
@@ -29,12 +29,9 @@ TrackGroupsPanel::TrackGroupsPanel(const UiState& state) : state_(state)
     viewport_.setViewedComponent(&list_, false);
     viewport_.setScrollBarsShown(true, false, true, false);
     viewport_.setScrollBarThickness(6);
-    addAndMakeVisible(addButton);
-    addAndMakeVisible(addGroupButton);
+    addChildComponent(addGroupButton);
     addGroupButton.getProperties().set("style", "outline");
-    addButton.onClick = [this] { if (onAddGroup) onAddGroup(); };
     addGroupButton.onClick = [this] { if (onAddGroup) onAddGroup(); };
-    addButton.setTooltip("Add an empty group (then drag tracks onto it or use \"Move to group\")");
     addGroupButton.setTooltip("Add an empty group (then drag tracks onto it or use \"Move to group\")");
 }
 
@@ -49,23 +46,27 @@ void TrackGroupsPanel::paint(juce::Graphics& g)
     drawPanelTitle(g, getLocalBounds(), "Track Groups");
     auto caption = getLocalBounds().withTrimmedTop(kTitleH - 6).removeFromTop(kCaptionH).reduced(16, 0);
     g.setColour(textDim);
-    g.setFont(font(11.0f));
-    g.drawText("A group = mics of one source (kick in/out/sub).", caption.removeFromTop(16), juce::Justification::centredLeft);
-    g.drawText("Each group aligns to its reference.", caption, juce::Justification::centredLeft);
+    g.setFont(font(12.0f));
+    g.drawText("Mics that hear the same source", caption, juce::Justification::topLeft);
 }
 
 void TrackGroupsPanel::resized()
 {
     auto r = getLocalBounds();
-    addButton.setBounds(r.removeFromTop(kTitleH).removeFromRight(44).withSizeKeepingCentre(28, 28));
-    r.removeFromTop(kCaptionH - 4);
-    addGroupButton.setBounds(r.removeFromBottom(58).reduced(14, 10));
-    viewport_.setBounds(r.reduced(12, 0).withTrimmedTop(2));
-    refresh();
+    r.removeFromTop(kTitleH + kCaptionH - 4);
+    addGroupButton.setVisible(state_.advanced);
+    if (state_.advanced)
+        addGroupButton.setBounds(r.removeFromBottom(56).reduced(12, 10));
+    else
+        r.removeFromBottom(10);
+    viewport_.setBounds(r.reduced(12, 0));
+    list_.setSize(viewport_.getMaximumVisibleWidth(), juce::jmax(viewport_.getHeight(), list_.preferredHeight()));
 }
 
 void TrackGroupsPanel::refresh()
 {
+    if (addGroupButton.isVisible() != state_.advanced)
+        resized();
     list_.setSize(viewport_.getMaximumVisibleWidth(), juce::jmax(viewport_.getHeight(), list_.preferredHeight()));
     list_.repaint();
     repaint();
@@ -112,7 +113,7 @@ void TrackGroupsPanel::List::layoutHits()
         row.trackId = id;
         row.r = { 0, ry, w, kRowH };
         row.card = card;
-        row.nameRect = { 40, ry + 6, w - 40 - 150 - 10, kRowH - 12 };
+        row.nameRect = { 10, ry + 6, w - 10 - 150, kRowH - 12 };
         hits_.push_back(row);
         Hit pol = row;
         pol.kind = Kind::Polarity;
@@ -144,7 +145,7 @@ void TrackGroupsPanel::List::layoutHits()
                     badge.kind = Kind::Badge;
                     badge.groupIdx = (int) gi;
                     badge.trackId = id;
-                    badge.r = juce::Rectangle<int>(w - 14 - 24 - 10 - 40 - 76, y + 8, 76, kRowH - 16);
+                    badge.r = juce::Rectangle<int>(w - 14 - 28 - 80, y + 8, 80, kRowH - 16);
                     badge.card = card;
                     hits_.push_back(badge);
                 }
@@ -212,55 +213,65 @@ void TrackGroupsPanel::List::paintTrackRow(juce::Graphics& g, const Hit& h, bool
     const bool isRef = ! ungrouped && t != nullptr && t->isReference;
     const bool inverted = t != nullptr && t->alignment.polarityInverted;
     const float alpha = beingDragged ? 0.4f : 1.0f;
-    auto polArea = inner.removeFromRight(24).withSizeKeepingCentre(18, 18).toFloat();
-    drawPolarityGlyph(g, polArea, (inverted ? accent : textFaint).withMultipliedAlpha(alpha), inverted ? 2.0f : 1.4f);
-    inner.removeFromRight(10);
+    auto polArea = inner.removeFromRight(20).withSizeKeepingCentre(16, 16).toFloat();
+    if (st.advanced || inverted)
+        drawPolarityGlyph(g, polArea, (inverted ? accent : textFaint).withMultipliedAlpha(alpha), inverted ? 2.0f : 1.4f);
+    inner.removeFromRight(8);
 
-    drawWaveGlyph(g, inner.removeFromLeft(16).withSizeKeepingCentre(14, 14).toFloat(), textDim.withMultipliedAlpha(alpha));
-    inner.removeFromLeft(10);
-
-    if (t == nullptr)
+    if (ungrouped)
     {
-        // registered instance that has not been analysed yet
-        auto status = inner.removeFromRight(114);
-        g.setFont(font(11.0f));
-        g.setColour(textFaint.withMultipliedAlpha(alpha));
-        g.drawText("not analysed yet", status, juce::Justification::centredRight);
+        const bool shifted = t != nullptr && std::abs(t->alignment.delayMs) > 0.0005;
+        g.setFont(font(12.0f));
+        g.setColour(textFaint.brighter(0.2f).withMultipliedAlpha(alpha));
+        g.drawText(t == nullptr ? (st.hasAnalysis() ? "new" : "") : st.isSilent(id) ? "no audio"
+                                : shifted ? formatDelayMs(t->alignment.delayMs) : juce::String("left as is"),
+                   inner.removeFromRight(76), juce::Justification::centredRight);
     }
-    else
+    else if (isRef)
     {
-        juce::String corr = juce::String(isRef ? t->alignment.correlationScore : t->alignment.correlationAfter, 2);
-        if (isRef && t->alignment.correlationScore <= 0.0f)
-            corr = "--";
-        auto corrArea = inner.removeFromRight(40);
-        g.setFont(font(13.0f, true));
-        g.setColour((isRef && corr == "--" ? textDim : correlationColour(isRef ? 1.0f : t->alignment.correlationAfter)).withMultipliedAlpha(alpha));
-        g.drawText(corr, corrArea, juce::Justification::centredRight);
-
-        auto delayArea = inner.removeFromRight(76);
-        g.setFont(font(13.0f, true));
-        if (isRef)
+        // the reference sits at 0 ms by definition: the badge takes the delay and match columns
+        auto badge = inner.removeFromRight(80).withSizeKeepingCentre(80, 18).toFloat();
+        g.setColour(accentDeep.withAlpha(0.28f).withMultipliedAlpha(alpha));
+        g.fillRoundedRectangle(badge, 9.0f);
+        g.setColour(accent.brighter(0.4f).withMultipliedAlpha(alpha));
+        g.setFont(font(9.5f, true).withExtraKerningFactor(0.08f));
+        g.drawText("REFERENCE", badge.toNearestInt(), juce::Justification::centred);
+    }
+    else if (t != nullptr)
+    {
+        const float after = t->alignment.correlationAfter;
+        auto match = inner.removeFromRight(36);
+        if (st.isSilent(id))
         {
-            // the reference sits at 0 ms by definition: the badge takes the delay column
-            auto badge = delayArea.withSizeKeepingCentre(74, 18).toFloat();
-            g.setColour(accentDeep.withMultipliedAlpha(alpha));
-            g.fillRoundedRectangle(badge, 9.0f);
-            g.setColour(textPrimary.withMultipliedAlpha(alpha));
-            g.setFont(font(9.5f, true).withExtraKerningFactor(0.1f));
-            g.drawText("REFERENCE", badge.toNearestInt(), juce::Justification::centred);
+            g.setFont(font(12.0f));
+            g.setColour(amber.withMultipliedAlpha(alpha));
+            g.drawText("no audio", match.withLeft(match.getX() - 40), juce::Justification::centredRight);
         }
-        else if (! ungrouped)
+        else if (st.advanced)
         {
-            g.setColour(textPrimary.withMultipliedAlpha(alpha));
-            g.drawText(formatDelayMs(t->alignment.delayMs), delayArea, juce::Justification::centredRight);
+            g.setFont(font(13.0f, true));
+            g.setColour(correlationColour(after).withMultipliedAlpha(alpha));
+            g.drawText(juce::String(after, 2), match, juce::Justification::centredRight);
         }
         else
         {
-            g.setColour(textDim.withMultipliedAlpha(alpha));
-            g.drawText("no group", delayArea, juce::Justification::centredRight);
+            auto bar = match.withSizeKeepingCentre(36, 5).toFloat();
+            g.setColour(textPrimary.withAlpha(0.12f));
+            g.fillRoundedRectangle(bar, 2.5f);
+            g.setColour(correlationColour(after).withMultipliedAlpha(alpha));
+            g.fillRoundedRectangle(bar.withWidth(juce::jmax(5.0f, bar.getWidth() * juce::jlimit(0.0f, 1.0f, after))), 2.5f);
         }
-        inner.removeFromRight(6);
+        if (! st.isSilent(id))
+        {
+            inner.removeFromRight(8);
+            g.setFont(font(13.0f, true));
+            g.setColour(textPrimary.withMultipliedAlpha(alpha));
+            g.drawText(formatDelayMs(t->alignment.delayMs), inner.removeFromRight(72), juce::Justification::centredRight);
+        }
+        else
+            inner.removeFromRight(48);
     }
+    inner.removeFromRight(6);
     if (editTrack_ == id)
         return;   // the inline editor covers the name
     g.setColour((selected ? textPrimary : textPrimary.withAlpha(0.9f)).withMultipliedAlpha(alpha));
@@ -289,9 +300,8 @@ void TrackGroupsPanel::List::paint(juce::Graphics& g)
         auto area = getLocalBounds().reduced(10);
         g.setColour(textFaint);
         g.setFont(font(13.0f));
-        g.drawFittedText(st.hasAnalysis() ? "No groups - add one with +"
-                                          : "No AlignPro instances registered yet.\n\nInsert AlignPro on every mic of the source; "
-                                            "each one appears here immediately.",
+        g.drawFittedText(st.hasAnalysis() ? "No groups"
+                                          : "Insert AlignPro on every mic.\nEach one appears here.",
                          area, juce::Justification::centred, 6);
         return;
     }
@@ -336,13 +346,14 @@ void TrackGroupsPanel::List::paint(juce::Graphics& g)
             g.setColour(textDim);
             g.setFont(font(11.5f));
             juce::String refName = grp.referenceTrackId >= 0 ? st.trackName(grp.referenceTrackId) : juce::String("none");
-            const juce::String how = grp.referenceTrackId < 0 ? "" : st.isManualReference(gi) ? " (manual)" : " (auto)";
-            g.drawText("Reference: " + refName + how, header.withTrimmedBottom(6), juce::Justification::centredLeft, true);
+            g.drawText(grp.referenceTrackId < 0 ? juce::String("No reference")
+                                                : "Lined up with " + refName + (st.isManualReference(gi) ? " (your choice)" : ""),
+                       header.withTrimmedBottom(6), juce::Justification::centredLeft, true);
             if (! collapsed && grp.trackIds.empty())
             {
                 g.setColour(textFaint);
                 g.setFont(font(11.0f));
-                g.drawText("empty - drag tracks here or right-click a track > Move to group",
+                g.drawText("Empty. Drag tracks here.",
                            juce::Rectangle<int>(0, h.r.getBottom(), w, kRowH), juce::Justification::centred);
             }
         }
@@ -357,10 +368,7 @@ void TrackGroupsPanel::List::paint(juce::Graphics& g)
             auto header = h.r.reduced(14, 0);
             g.setColour(textDim);
             g.setFont(labelFont());
-            g.drawText("UNGROUPED", header, juce::Justification::centredLeft);
-            g.setFont(font(10.5f));
-            g.setColour(textFaint);
-            g.drawText("right-click: add to group", header, juce::Justification::centredRight);
+            g.drawText(st.hasAnalysis() ? "NOT GROUPED" : "TRACKS", header, juce::Justification::centredLeft);
         }
     }
     for (auto& h : hits_)
@@ -388,29 +396,38 @@ juce::String TrackGroupsPanel::List::getTooltip()
     if (hitAt(p, Kind::Badge) != nullptr)
         return kReferenceTip;
     if (const auto* h = hitAt(p, Kind::Polarity))
-        return "Polarity of " + owner_.state_.trackName(h->trackId) + " - lit when inverted. Click to toggle.";
+    {
+        const auto* t = owner_.state_.track(h->trackId);
+        const bool inverted = t != nullptr && t->alignment.polarityInverted;
+        if (owner_.state_.advanced)
+            return juce::String(inverted ? "Polarity flipped." : "Polarity as recorded.") + " Click to change.";
+        if (inverted)
+            return "This mic was picking the sound up upside down, so AlignPro flipped its polarity.";
+    }
     if (const auto* h = hitAt(p, Kind::Track))
     {
         juce::String s = owner_.state_.trackName(h->trackId) + "\n";
         if (owner_.state_.track(h->trackId) == nullptr)
-            s += "Not analysed yet - press ALIGN ALL.\n";
+            s += "Not analysed yet. Press ALIGN ALL.\n";
+        else if (owner_.state_.isSilent(h->trackId))
+            s += "No audio was heard from this track, so it was left as it is.\n";
         else if (h->groupIdx < 0)
-            s += "In no group - right-click > Add to group, or drag it onto a group card.\n";
-        s += "Double-click to rename. Right-click for reference / group options. Drag onto a group to move it.";
+            s += "It does not share a source with another mic, so it was left as it is.\n";
+        else if (const auto* t = owner_.state_.track(h->trackId); t != nullptr && ! t->isReference)
+            s += "Moved " + formatDelayMs(t->alignment.delayMs) + ". Phase match " + juce::String(t->alignment.correlationBefore, 2)
+               + " before, " + juce::String(t->alignment.correlationAfter, 2) + " after.\n";
+        s += "Double-click to rename, right-click for more, drag to another group.";
         return s;
     }
     if (const auto* h = hitAt(p, Kind::GroupHeader))
     {
         const auto* g = owner_.state_.group(h->groupIdx);
-        juce::String s = owner_.state_.groupName(h->groupIdx) + ": " + juce::String(g != nullptr ? (int) g->trackIds.size() : 0) + " mic(s)";
-        if (g != nullptr && g->referenceTrackId >= 0)
-            s += ", aligned to " + owner_.state_.trackName(g->referenceTrackId)
-               + (owner_.state_.isManualReference(h->groupIdx) ? " (chosen by you)" : " (auto: earliest arrival)");
-        return s + ".\nClick to collapse / expand. Right-click to rename or remove the group.";
+        const int n = g != nullptr ? (int) g->trackIds.size() : 0;
+        return owner_.state_.groupName(h->groupIdx) + ": " + juce::String(n) + (n == 1 ? " mic" : " mics")
+             + "\nClick to show it, click the arrow to fold it, right-click to rename or remove it.";
     }
     if (hitAt(p, Kind::UngroupedHeader) != nullptr)
-        return "Registered AlignPro instances that belong to no group. They are not aligned. "
-               "Right-click one to add it to a group, or drag it onto a group card.";
+        return "These tracks are not aligned to anything. To align one, drag it onto a group.";
     return {};
 }
 
@@ -440,7 +457,7 @@ void TrackGroupsPanel::List::mouseDown(const juce::MouseEvent& e)
     dragTrack_ = -1;
     dragging_ = false;
     dropGroup_ = -2;
-    if (const auto* h = hitAt(p, Kind::Polarity))
+    if (const auto* h = owner_.state_.advanced ? hitAt(p, Kind::Polarity) : nullptr; h != nullptr && ! e.mods.isPopupMenu())
     {
         if (auto* t = owner_.state_.track(h->trackId))
             if (owner_.onPolarityToggled)
@@ -454,12 +471,16 @@ void TrackGroupsPanel::List::mouseDown(const juce::MouseEvent& e)
             showGroupMenu(*h);
             return;
         }
-        if (owner_.collapsed_.count(h->groupIdx)) owner_.collapsed_.erase(h->groupIdx);
-        else owner_.collapsed_.insert(h->groupIdx);
-        if (owner_.onTrackSelected)
+        const int groupIdx = h->groupIdx;   // copy: callbacks may relayout
+        if (p.x > getWidth() - 44)          // the arrow folds; the rest of the header selects
         {
-            const auto* g = owner_.state_.group(h->groupIdx);
-            owner_.onTrackSelected(g != nullptr && ! g->trackIds.empty() ? g->trackIds.front() : -1, h->groupIdx);
+            if (owner_.collapsed_.count(groupIdx)) owner_.collapsed_.erase(groupIdx);
+            else owner_.collapsed_.insert(groupIdx);
+        }
+        else if (owner_.onTrackSelected)
+        {
+            const auto* g = owner_.state_.group(groupIdx);
+            owner_.onTrackSelected(g != nullptr && ! g->trackIds.empty() ? g->trackIds.front() : -1, groupIdx);
         }
         owner_.refresh();
         return;
@@ -556,7 +577,7 @@ void TrackGroupsPanel::List::showGroupMenu(const Hit& h)
     juce::PopupMenu m;
     m.addSectionHeader(owner_.state_.groupName(h.groupIdx));
     m.addItem(1, "Rename group");
-    m.addItem(2, "Remove group (tracks become ungrouped)");
+    m.addItem(2, "Remove group");
     m.addSeparator();
     m.addItem(3, owner_.collapsed_.count(h.groupIdx) ? "Expand" : "Collapse");
     const int groupIdx = h.groupIdx;
@@ -588,8 +609,8 @@ void TrackGroupsPanel::List::showTrackMenu(const Hit& h)
     m.addSectionHeader(owner_.state_.trackName(h.trackId));
     m.addItem(4, "Rename...");
     if (! ungrouped)
-        m.addItem(1, "Set as reference (align the others to it)", t != nullptr && ! t->isReference);
-    m.addItem(2, "Invert polarity", t != nullptr, t != nullptr && t->alignment.polarityInverted);
+        m.addItem(1, "Use as reference", t != nullptr && ! t->isReference);
+    m.addItem(2, "Flip polarity", t != nullptr && ! t->isReference && ! ungrouped, t != nullptr && t->alignment.polarityInverted);
     juce::PopupMenu move;
     auto& groups = owner_.state_.analysis.groups;
     for (size_t gi = 0; gi < groups.size(); ++gi)

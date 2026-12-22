@@ -63,6 +63,7 @@ struct TrackGroup {
     int   referenceTrackId = -1;
     float groupCoherence   = 0.0f;   ///< mean pairwise correlation inside the group, 0..1
     std::string name;                ///< optional human label ("Kick", "Snare"...)
+    std::string uid;                 ///< stable id given by the host layer; used to rebuild groups on project load
 };
 
 /// A mono capture of one track handed to the analysis stage (offline, allocation allowed).

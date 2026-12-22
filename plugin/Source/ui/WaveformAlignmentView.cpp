@@ -1,4 +1,5 @@
 #include "WaveformAlignmentView.h"
+#include <algorithm>
 #include <cmath>
 
 namespace alignpro_plugin {
@@ -7,10 +8,8 @@ using namespace theme;
 
 namespace {
 const char* const kInfo =
-    "WAVEFORM ALIGNMENT\nAn excerpt of every mic in the selected group around the reference mic's strongest "
-    "transient (time 0). Grey = as recorded, cyan = after AlignPro's delay and polarity correction. When the "
-    "mics are aligned their peaks line up on the time-0 hairline. x1 shows +/-20 ms, x4 zooms to +/-5 ms so "
-    "sub-millisecond offsets are visible.";
+    "WAVEFORMS\nThe loudest hit of the selected group, one lane per mic. Grey is the recording, blue is the "
+    "aligned mic. When the mics are aligned, the blue hits start together at the line marked 0.";
 }
 
 void drawBeforeAfterLegend(juce::Graphics& g, juce::Rectangle<int> row)
@@ -53,7 +52,7 @@ void drawWaveformEnvelope(juce::Graphics& g, const std::vector<float>& samples, 
             int i0 = (int) std::floor(s0), i1 = (int) std::floor(s1);
             if (i1 <= i0) i1 = i0 + 1;
             i0 = juce::jmax(0, i0);
-            i1 = juce::jmin(n, i1);
+            i1 = juce::jmin(n, i1 + 1);   // include the next column's first sample: columns always touch
             if (i0 >= i1)
                 continue;
             float lo = samples[(size_t) i0], hi = lo;
@@ -98,7 +97,7 @@ void drawWaveformEnvelope(juce::Graphics& g, const std::vector<float>& samples, 
 }
 
 WaveformAlignmentView::WaveformAlignmentView(const UiState& state)
-    : PanelComponent("Waveform Alignment", kInfo), state_(state)
+    : PanelComponent("Waveforms", kInfo), state_(state)
 {
     for (auto* b : { &zoom1_, &zoom4_ })
     {
@@ -131,8 +130,17 @@ void WaveformAlignmentView::resized()
     zoom4_.setBounds(z.reduced(1));
 }
 
+void WaveformAlignmentView::refresh()
+{
+    zoom1_.setVisible(state_.hasAnalysis());
+    zoom4_.setVisible(state_.hasAnalysis());
+    repaint();
+}
+
 void WaveformAlignmentView::paintTitleExtras(juce::Graphics& g, juce::Rectangle<int> row)
 {
+    if (! state_.hasAnalysis())
+        return;
     drawBeforeAfterLegend(g, row);
     g.setColour(textFaint);
     g.setFont(font(10.0f, true).withExtraKerningFactor(0.1f));
@@ -146,9 +154,22 @@ void WaveformAlignmentView::paintContent(juce::Graphics& g, juce::Rectangle<int>
 {
     area = area.reduced(16, 0).withTrimmedBottom(10);
     const auto* grp = state_.group(state_.selectedGroupIdx);
+    if (! state_.hasAnalysis())
+    {
+        paintSteps(g, area);
+        return;
+    }
     if (grp == nullptr || grp->trackIds.empty())
     {
-        drawPlaceholder(g, area, state_.hasAnalysis() ? "Select a group to view its lanes" : kNotAnalysedHint);
+        drawPlaceholder(g, area, state_.selectedTrackId >= 0 && grp == nullptr
+                                     ? state_.trackName(state_.selectedTrackId) + " is not in a group, so there is nothing to line it up with"
+                                     : juce::String("Select a group on the left"));
+        return;
+    }
+    if (std::none_of(grp->trackIds.begin(), grp->trackIds.end(), [this](int id)
+                     { const auto* t = state_.track(id); return t != nullptr && ! t->waveformBefore.empty(); }))
+    {
+        drawPlaceholder(g, area, "The alignment was restored with your project. Press ALIGN ALL to draw the waveforms again.");
         return;
     }
 
@@ -165,9 +186,9 @@ void WaveformAlignmentView::paintContent(juce::Graphics& g, juce::Rectangle<int>
     const double windowMs = zoomed_ ? excerptMs / 8.0 : excerptMs / 2.0;
 
     auto axisRow = area.removeFromBottom(22);
-    const int labelW = 150;
+    const int labelW = 130;
     auto lanesArea = area;
-    auto plotArea = lanesArea.withTrimmedLeft(labelW).toFloat();
+    auto plotArea = lanesArea.withTrimmedLeft(labelW).withTrimmedRight(20).toFloat();
 
     // background grid + time axis
     g.setFont(font(11.0f));
@@ -208,31 +229,25 @@ void WaveformAlignmentView::paintContent(juce::Graphics& g, juce::Rectangle<int>
 
         // lane label
         auto label = juce::Rectangle<int>(lanesArea.getX(), (int) lane.getY(), labelW - 10, (int) laneH);
-        g.setFont(font(13.0f, true));
-        juce::String name = state_.trackName(id);
-        if (t != nullptr && t->isReference)
+        label = label.withSizeKeepingCentre(label.getWidth(), juce::jmin(38, label.getHeight()));
+        const bool twoLines = laneH >= 34.0f;
+        g.setFont(font(13.5f, true));
+        g.setColour(textPrimary);
+        g.drawText(state_.trackName(id), twoLines ? label.removeFromTop(20) : label, juce::Justification::centredLeft, true);
+        if (twoLines)
         {
-            g.setColour(textPrimary);
-            const int w = textWidth(g.getCurrentFont(), name + " ");
-            g.drawText(name, label.removeFromLeft(juce::jmin(w, label.getWidth() - 40)), juce::Justification::centredLeft, true);
-            g.setColour(textDim);
-            g.setFont(font(10.0f, true).withExtraKerningFactor(0.08f));
-            g.drawText("REF", label, juce::Justification::centredLeft);
-        }
-        else
-        {
-            const int w = textWidth(g.getCurrentFont(), name + " ");
-            g.setColour(textPrimary);
-            g.drawText(name, label.removeFromLeft(juce::jmin(w, label.getWidth() - 60)), juce::Justification::centredLeft, true);
-            g.setColour(accent);
-            g.drawText(t != nullptr ? formatDelayMs(t->alignment.delayMs) : juce::String("--"), label, juce::Justification::centredLeft);
+            const bool isRef = t != nullptr && t->isReference;
+            g.setFont(font(12.0f, ! isRef));
+            g.setColour(isRef ? textDim : accent);
+            g.drawText(isRef ? juce::String("reference") : t != nullptr ? formatDelayMs(t->alignment.delayMs) : juce::String("--"),
+                       label, juce::Justification::centredLeft);
         }
 
         if (t == nullptr || t->waveformBefore.empty())
         {
             g.setColour(textFaint);
             g.setFont(font(11.0f));
-            g.drawText("no excerpt", lane.toNearestInt(), juce::Justification::centred);
+            g.drawText(state_.isSilent(id) ? "no audio" : "press ALIGN ALL to draw", lane.toNearestInt(), juce::Justification::centred);
             continue;
         }
         // per-lane normalisation to the louder of before / after
@@ -246,15 +261,74 @@ void WaveformAlignmentView::paintContent(juce::Graphics& g, juce::Rectangle<int>
         // centre line
         g.setColour(grid.brighter(0.15f));
         g.drawLine(wave.getX(), wave.getCentreY(), wave.getRight(), wave.getCentreY(), 1.0f);
-        drawWaveformEnvelope(g, t->waveformBefore, centre, sr, windowMs, wave, waveBefore.withAlpha(0.55f), gain);
-        if (! t->waveformAfter.empty())
-            drawWaveformEnvelope(g, t->waveformAfter, centre, sr, windowMs, wave, accent.withAlpha(0.9f), gain);
+        // what is playing now is drawn strong and on top
+        const auto draw = [&](const std::vector<float>& v, juce::Colour c)
+        {
+            if (! v.empty())
+                drawWaveformEnvelope(g, v, centre, sr, windowMs, wave, c, gain);
+        };
+        if (state_.listenBefore)
+        {
+            draw(t->waveformAfter, accent.withAlpha(0.3f));
+            draw(t->waveformBefore, waveBefore.brighter(0.5f));
+        }
+        else
+        {
+            if (! t->isReference)
+                draw(t->waveformBefore, waveBefore.withAlpha(0.6f));
+            draw(t->waveformAfter, accent.withAlpha(0.95f));
+        }
     }
 
     // time-0 hairline on top of everything
     const float x0 = plotArea.getCentreX();
     g.setColour(textPrimary.withAlpha(0.55f));
     g.drawLine(x0, plotArea.getY(), x0, plotArea.getBottom(), 1.2f);
+}
+
+void WaveformAlignmentView::paintSteps(juce::Graphics& g, juce::Rectangle<int> area)
+{
+    struct Step { juce::String title, text; bool done; };
+    const int n = (int) state_.instances.size();
+    std::vector<Step> steps;
+    steps.push_back({ "Insert AlignPro on every mic", n < 2 ? juce::String("Put it on all mics that recorded the same source, for example the whole drum kit.")
+                                                            : juce::String(n) + " tracks found.", n >= 2 });
+    if (! state_.araActive)
+        steps.push_back({ "Play about 10 seconds", state_.readyCount >= 2 && state_.listenSeconds >= 9.0f
+                              ? juce::String("Heard enough. You can stop.")
+                              : juce::String("Pick a busy part where every mic is active."),
+                          state_.readyCount >= 2 && state_.listenSeconds >= 9.0f });
+    steps.push_back({ "Press ALIGN ALL", state_.araActive ? "No need to play first: the audio is read straight from your clips."
+                                                          : "One press in any window aligns every track.", false });
+
+    const int rowH = 84;
+    auto r = area.withSizeKeepingCentre(juce::jmin(560, area.getWidth()), rowH * (int) steps.size());
+    bool currentFound = false;
+    for (size_t i = 0; i < steps.size(); ++i)
+    {
+        auto row = r.removeFromTop(rowH);
+        const bool current = ! steps[i].done && ! currentFound;
+        currentFound = currentFound || current;
+        auto dot = row.removeFromLeft(44).withSizeKeepingCentre(40, 40).toFloat();
+        if (steps[i].done)
+            drawCheckCircle(g, dot, green);
+        else
+        {
+            g.setColour(current ? accentDeep : panelRaised);
+            g.fillEllipse(dot);
+            g.setColour(current ? textPrimary : textDim);
+            g.setFont(font(18.0f, true));
+            g.drawText(juce::String((int) i + 1), dot, juce::Justification::centred);
+        }
+        row.removeFromLeft(20);
+        row = row.withSizeKeepingCentre(row.getWidth(), 50);
+        g.setColour(current || steps[i].done ? textPrimary : textDim);
+        g.setFont(font(18.0f, true));
+        g.drawText(steps[i].title, row.removeFromTop(26), juce::Justification::centredLeft, true);
+        g.setColour(textDim);
+        g.setFont(font(13.5f));
+        g.drawText(steps[i].text, row, juce::Justification::centredLeft, true);
+    }
 }
 
 } // namespace alignpro_plugin

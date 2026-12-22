@@ -13,6 +13,8 @@ public:
     void mouseUp(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    /// The user finished a change (percent).
+    std::function<void(float percent)> onCommitted;
     void setValue(float percent);   ///< display only, called by the attachment
 private:
     juce::RangedAudioParameter& param_;

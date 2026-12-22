@@ -17,17 +17,15 @@ SegmentToggle::SegmentToggle(juce::String left, juce::String right)
         b->setClickingTogglesState(true);
         b->setRadioGroupId(2002);
     }
-    left_.setToggleState(true, juce::dontSendNotification);
+    right_.setToggleState(true, juce::dontSendNotification);
     left_.onClick = [this] { if (onChange) onChange(false); };
     right_.onClick = [this] { if (onChange) onChange(true); };
 }
 
-void SegmentToggle::setRightSelected(bool right, juce::NotificationType notify)
+void SegmentToggle::setRightSelected(bool right)
 {
     left_.setToggleState(! right, juce::dontSendNotification);
     right_.setToggleState(right, juce::dontSendNotification);
-    if (notify != juce::dontSendNotification && onChange)
-        onChange(right);
 }
 
 void SegmentToggle::setTooltips(const juce::String& left, const juce::String& right)
@@ -52,64 +50,171 @@ void SegmentToggle::resized()
     right_.setBounds(r);
 }
 
+// ---- ResultPanel ----------------------------------------------------------------------------------
+
+ResultPanel::ResultPanel()
+{
+    setTooltip("PHASE MATCH\nHow well the mics add up when they play together, averaged over all aligned mics.\n"
+               "+1 = perfectly in phase, 0 = unrelated, -1 = cancelling each other out.\n"
+               "Mics at different distances never reach +1; what matters is that it goes up.");
+}
+
+void ResultPanel::setContent(Content c)
+{
+    if (c == content_)
+        return;
+    content_ = std::move(c);
+    if (content_.icon == Icon::Busy) startTimerHz(30);
+    else stopTimer();
+    repaint();
+}
+
+void ResultPanel::timerCallback()
+{
+    spin_ = std::fmod(spin_ + 0.25f, juce::MathConstants<float>::twoPi);
+    repaint(0, 0, 70, getHeight());
+}
+
+void ResultPanel::paint(juce::Graphics& g)
+{
+    drawPanel(g, getLocalBounds().toFloat());
+    auto r = getLocalBounds().reduced(18, 0);
+    auto icon = r.removeFromLeft(32).withSizeKeepingCentre(30, 30).toFloat();
+    switch (content_.icon)
+    {
+        case Icon::Busy:    drawSpinner(g, icon, accent, spin_); break;
+        case Icon::Good:    drawCheckCircle(g, icon, green); break;
+        case Icon::Ready:   drawTargetIcon(g, icon, accent, 2.0f); break;
+        case Icon::Idle:    drawTargetIcon(g, icon, textFaint, 2.0f); break;
+        case Icon::Warning:
+            g.setColour(amber);
+            g.fillEllipse(icon);
+            g.setColour(background);
+            g.setFont(font(20.0f, true));
+            g.drawText("!", icon, juce::Justification::centred);
+            break;
+    }
+    r.removeFromLeft(16);
+
+    if (content_.hasNumbers)
+    {
+        auto numbers = r.removeFromRight(250);
+        g.setColour(border);
+        g.fillRect(numbers.getX(), 16, 1, getHeight() - 32);
+        numbers.removeFromLeft(20);
+        g.setColour(textDim);
+        g.setFont(labelFont());
+        g.drawText("PHASE MATCH", numbers.removeFromTop(34).withTrimmedTop(14), juce::Justification::centredLeft);
+        auto row = numbers.withTrimmedBottom(12);
+        g.setFont(font(30.0f, true));
+        g.setColour(waveBefore);
+        g.drawText(juce::String(content_.before, 2), row.removeFromLeft(88), juce::Justification::centredLeft);
+        const auto c = row.removeFromLeft(34).toFloat().getCentre().translated(-6.0f, 0.0f);
+        g.setColour(textDim);
+        g.drawArrow({ c.x - 10.0f, c.y, c.x + 10.0f, c.y }, 1.8f, 9.0f, 7.0f);
+        g.setColour(correlationColour(content_.after));
+        g.drawText(juce::String(content_.after, 2), row, juce::Justification::centredLeft);
+        r.removeFromRight(12);
+    }
+
+    const bool bar = content_.progress >= 0.0f;
+    auto text = r.withSizeKeepingCentre(r.getWidth(), bar ? 62 : 50);
+    g.setColour(textPrimary);
+    g.setFont(font(19.0f, true));
+    g.drawText(content_.headline, text.removeFromTop(26), juce::Justification::centredLeft, true);
+    g.setColour(textDim);
+    g.setFont(font(13.5f));
+    g.drawText(content_.detail, text.removeFromTop(22), juce::Justification::centredLeft, true);
+    if (bar)
+    {
+        auto line = text.removeFromBottom(5).toFloat().withWidth((float) juce::jmin(360, r.getWidth()));
+        g.setColour(panelRaised.brighter(0.15f));
+        g.fillRoundedRectangle(line, 2.5f);
+        g.setColour(accent);
+        g.fillRoundedRectangle(line.withWidth(line.getWidth() * juce::jlimit(0.0f, 1.0f, content_.progress)), 2.5f);
+    }
+}
+
+// ---- ComparePanel ---------------------------------------------------------------------------------
+
+ComparePanel::ComparePanel()
+{
+    addAndMakeVisible(toggle_);
+    toggle_.onChange = [this](bool after) { if (onListenChanged) onListenChanged(! after); };
+    toggle_.setTooltips("Hear every track as it was recorded", "Hear every track aligned");
+}
+
+void ComparePanel::setState(bool before, bool available)
+{
+    toggle_.setRightSelected(! before);
+    toggle_.setEnabled(available || before);
+    if (before == before_ && available == available_)
+        return;
+    before_ = before;
+    available_ = available;
+    repaint();
+}
+
+void ComparePanel::resized()
+{
+    toggle_.setBounds(getLocalBounds().reduced(16, 0).removeFromRight(300).withSizeKeepingCentre(300, 44));
+}
+
+void ComparePanel::paint(juce::Graphics& g)
+{
+    drawPanel(g, getLocalBounds().toFloat());
+    auto r = getLocalBounds().reduced(18, 0).withTrimmedRight(320).withSizeKeepingCentre(getWidth() - 356, 44);
+    r.setX(18);
+    g.setColour(before_ ? amber : textPrimary);
+    g.setFont(font(15.0f, true));
+    g.drawText(before_ ? "You are hearing: before" : available_ ? "You are hearing: after" : "Compare",
+               r.removeFromTop(22), juce::Justification::centredLeft, true);
+    g.setColour(textDim);
+    g.setFont(font(13.0f));
+    g.drawText(before_ ? "All tracks play as recorded. Switch back to After when you are done."
+                       : "Switches all tracks together. Mono makes the difference easiest to hear.",
+               r, juce::Justification::centredLeft, true);
+}
+
 // ---- ControlPanel ---------------------------------------------------------------------------------
 
 ControlPanel::ControlPanel(juce::RangedAudioParameter& amountParam)
     : PanelComponent("Phase Correction",
-                     "PHASE CORRECTION AMOUNT\nHow much of the designed all-pass phase correction is applied to this "
-                     "mic. 0 % = time alignment and polarity only, 100 % = full spectral phase match to the "
-                     "reference. Drag the gauge, scroll, or double-click to reset."),
+                     "PHASE CORRECTION\nAfter time and polarity are matched, AlignPro can also rotate the phase of "
+                     "single frequency ranges. 0 % = time and polarity only, 100 % = full correction.\n"
+                     "Changing it here changes every mic; each instance can still be automated by itself."),
       gauge(amountParam)
 {
     addAndMakeVisible(gauge);
-    addAndMakeVisible(modeToggle);
-    gauge.setTooltip("Amount of spectral phase correction (drag up/down, scroll, double-click = default)");
-    modeToggle.setTooltips("AUTO: the analysis sets delay, polarity and correction for every mic",
-                           "MANUAL: fine-tune delay, polarity and amount per mic");
+    gauge.setTooltip("Drag up or down, scroll, or double-click for the default");
 }
 
 void ControlPanel::resized()
 {
-    auto r = contentArea().reduced(20, 0);
-    modeToggle.setBounds(r.removeFromBottom(40).reduced(20, 0).translated(0, -14));
-    gauge.setBounds(r.reduced(0, 4));
+    gauge.setBounds(contentArea().reduced(16, 0).withTrimmedBottom(30));
 }
 
-// ---- DelayOverridePanel -------------------------------------------------------------------------
+void ControlPanel::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
+{
+    g.setColour(textDim);
+    g.setFont(font(12.0f));
+    g.drawText("Applies to every mic", area.removeFromBottom(30).withTrimmedBottom(8), juce::Justification::centred);
+}
 
-DelayOverridePanel::DelayOverridePanel(UiState& state)
-    : PanelComponent("Delay Override",
-                     "DELAY OVERRIDE\nFine-tune the delay AlignPro applies to the selected mic. Positive = delay the "
-                     "mic, negative = advance it (within the lookahead set under the gear). Type a value, use the "
-                     "arrows, or switch the unit to samples."),
+// ---- InspectorPanel -------------------------------------------------------------------------------
+
+InspectorPanel::InspectorPanel(UiState& state)
+    : PanelComponent("Selected Track",
+                     "SELECTED TRACK\nAdjust one mic by hand. Every change can be undone with Ctrl+Z."),
       state_(state)
 {
-    valueBox_.setTooltip("Delay applied to the selected mic. Click to reset it to 0 ms, double-click to type a value, "
-                         "or use the arrows.");
-    down_.setTooltip("Nudge earlier (0.01 ms / 1 sample)");
-    up_.setTooltip("Nudge later (0.01 ms / 1 sample)");
-    units_.setTooltip("Unit of the delay box: milliseconds or samples");
-    addAndMakeVisible(trackLabel_);
-    trackLabel_.setFont(font(15.0f, true));
-    trackLabel_.setJustificationType(juce::Justification::centredLeft);
-    trackLabel_.setColour(juce::Label::textColourId, textPrimary);
-
     addAndMakeVisible(valueBox_);
-    valueBox_.setEditable(false, true, false);   // double-click types, single click resets
-    valueBox_.onSingleClick = [this]
-    {
-        const auto* t = state_.selectedTrack();
-        if (t == nullptr || t->isReference || ! onDelayChanged)
-            return;
-        onDelayChanged(t->trackId, 0.0);
-        if (onDelayReset)
-            onDelayReset();
-    };
-    valueBox_.setFont(font(20.0f, true));
+    valueBox_.setTooltip("Delay of this mic. Positive = later, negative = earlier. Double-click to type a value.");
+    valueBox_.setEditable(false, true, false);
+    valueBox_.setFont(font(18.0f, true));
     valueBox_.setJustificationType(juce::Justification::centred);
     valueBox_.setColour(juce::Label::textColourId, textPrimary);
     valueBox_.setColour(juce::Label::backgroundColourId, background);
-    valueBox_.setColour(juce::Label::outlineColourId, borderLight);
     valueBox_.setColour(juce::Label::backgroundWhenEditingColourId, panelRaised);
     valueBox_.setColour(juce::Label::textWhenEditingColourId, textPrimary);
     valueBox_.onTextChange = [this] { commitText(); };
@@ -118,333 +223,115 @@ DelayOverridePanel::DelayOverridePanel(UiState& state)
     addAndMakeVisible(up_);
     down_.onClick = [this] { nudge(-1.0); };
     up_.onClick = [this] { nudge(1.0); };
+    down_.setRepeatSpeed(400, 120);
+    up_.setRepeatSpeed(400, 120);
 
     addAndMakeVisible(units_);
-    units_.addItem("ms", 1);
-    units_.addItem("Samples", 2);
-    units_.setSelectedId(1, juce::dontSendNotification);
-    units_.onChange = [this]
-    {
-        state_.unitsSamples = units_.getSelectedId() == 2;
-        refresh();
-    };
+    units_.setTooltip("Show the delay in milliseconds or samples");
+    units_.onClick = [this] { state_.unitsSamples = ! state_.unitsSamples; refresh(); };
 
-    addAndMakeVisible(linkButton_);
-    linkButton_.getProperties().set("style", "ghost");
-    linkButton_.setClickingTogglesState(true);
-    linkButton_.setTooltip("Link stereo channels (always on)");
-    linkButton_.setToggleState(true, juce::dontSendNotification);
+    addAndMakeVisible(polarity_);
+    polarity_.setTooltip("Flip the polarity of this mic (lit = flipped). AlignPro sets it automatically.");
+    polarity_.onClick = [this]
+    {
+        if (const auto* t = state_.selectedTrack(); t != nullptr && onPolarityToggled)
+            onPolarityToggled(t->trackId, ! t->alignment.polarityInverted);
+    };
+    addAndMakeVisible(reference_);
+    reference_.setTooltip("The reference stays where it is and the other mics of its group line up with it. "
+                          "AlignPro picks the mic the sound reaches first.");
+    reference_.onClick = [this]
+    {
+        if (const auto* t = state_.selectedTrack(); t != nullptr && onSetReference)
+            onSetReference(t->groupIndex, t->trackId);
+    };
 }
 
-void DelayOverridePanel::resized()
+void InspectorPanel::resized()
 {
-    auto r = contentArea().reduced(16, 0);
-    trackLabel_.setBounds(r.removeFromTop(24));
-    r.removeFromTop(6);
-    auto row = r.removeFromTop(40);
-    down_.setBounds(row.removeFromLeft(36));
-    row.removeFromLeft(6);
-    up_.setBounds(row.removeFromRight(36));
-    row.removeFromRight(6);
+    auto r = contentArea().reduced(16, 0).withTrimmedTop(56);
+    auto row = r.removeFromTop(38);
+    down_.setBounds(row.removeFromLeft(34));
+    row.removeFromLeft(5);
+    units_.setBounds(row.removeFromRight(44));
+    row.removeFromRight(5);
+    up_.setBounds(row.removeFromRight(34));
+    row.removeFromRight(5);
     valueBox_.setBounds(row);
+    r.removeFromTop(10);
+    polarity_.setBounds(r.removeFromTop(36));
     r.removeFromTop(8);
-    auto row2 = r.removeFromTop(32);
-    units_.setBounds(row2.removeFromLeft(120));
-    linkButton_.setBounds(row2.removeFromRight(32));
+    reference_.setBounds(r.removeFromTop(36));
 }
 
-double DelayOverridePanel::currentMs() const
-{
-    if (const auto* t = state_.selectedTrack())
-        return t->alignment.delayMs;
-    return 0.0;
-}
-
-void DelayOverridePanel::refresh()
+bool InspectorPanel::editable() const
 {
     const auto* t = state_.selectedTrack();
-    const bool editable = t != nullptr && ! t->isReference;
-    trackLabel_.setText(t != nullptr ? state_.trackName(t->trackId) + (t->isReference ? " (reference)" : "") : juce::String("No track selected"),
-                        juce::dontSendNotification);
-    trackLabel_.setColour(juce::Label::textColourId, t != nullptr ? textPrimary : textFaint);
-    if (t == nullptr)
-        valueBox_.setText("--", juce::dontSendNotification);
-    else if (state_.unitsSamples)
-        valueBox_.setText(juce::String(t->alignment.delaySamples, 1) + " smp", juce::dontSendNotification);
-    else
-        valueBox_.setText(formatDelayMs(t->alignment.delayMs), juce::dontSendNotification);
-    valueBox_.setEnabled(editable);
-    down_.setEnabled(editable);
-    up_.setEnabled(editable);
-    units_.setSelectedId(state_.unitsSamples ? 2 : 1, juce::dontSendNotification);
+    return t != nullptr && ! t->isReference && t->groupIndex >= 0;
+}
+
+void InspectorPanel::refresh()
+{
+    const auto* t = state_.selectedTrack();
+    const bool can = editable();
+    if (! valueBox_.isBeingEdited())
+        valueBox_.setText(t == nullptr ? juce::String("--")
+                              : state_.unitsSamples ? juce::String(t->alignment.delaySamples, 1)
+                                                    : juce::String(t->alignment.delayMs, 2),
+                          juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*> { &valueBox_, &down_, &up_, &polarity_, &reference_ })
+        c->setEnabled(can);
+    units_.setButtonText(state_.unitsSamples ? "smp" : "ms");
+    const auto step = state_.unitsSamples ? juce::String("1 sample") : juce::String("0.01 ms");
+    down_.setTooltip("Earlier by " + step);
+    up_.setTooltip("Later by " + step);
+    const bool inverted = t != nullptr && t->alignment.polarityInverted;
+    polarity_.setToggleState(inverted, juce::dontSendNotification);
+    polarity_.setButtonText(inverted ? "Polarity flipped" : "Flip polarity");
+    reference_.setButtonText(t != nullptr && t->isReference ? "This is the reference" : "Use as reference");
     repaint();
 }
 
-void DelayOverridePanel::nudge(double direction)
+void InspectorPanel::nudge(double direction)
 {
-    const auto* t = state_.selectedTrack();
-    if (t == nullptr || t->isReference || ! onDelayChanged)
+    if (! editable() || ! onDelayChanged)
         return;
-    const double sr = state_.analysis.sampleRate > 0.0 ? state_.analysis.sampleRate : 48000.0;
-    const double stepMs = state_.unitsSamples ? 1000.0 / sr : 0.01;
-    onDelayChanged(t->trackId, currentMs() + direction * stepMs);
+    const auto* t = state_.selectedTrack();
+    onDelayChanged(t->trackId, t->alignment.delayMs + direction * (state_.unitsSamples ? 1000.0 / sampleRate() : 0.01));
 }
 
-void DelayOverridePanel::commitText()
+void InspectorPanel::commitText()
 {
-    const auto* t = state_.selectedTrack();
-    if (t == nullptr || t->isReference || ! onDelayChanged)
-        return;
-    const auto txt = valueBox_.getText().retainCharacters("0123456789.-+");
-    if (txt.isEmpty())
+    const auto txt = valueBox_.getText().replaceCharacter(',', '.').retainCharacters("0123456789.-+");
+    if (! editable() || ! onDelayChanged || ! txt.containsAnyOf("0123456789"))
     {
         refresh();
         return;
     }
-    const double v = txt.getDoubleValue();
-    const double sr = state_.analysis.sampleRate > 0.0 ? state_.analysis.sampleRate : 48000.0;
-    onDelayChanged(t->trackId, state_.unitsSamples ? v * 1000.0 / sr : v);
+    const double v = txt.getDoubleValue() * (state_.unitsSamples ? 1000.0 / sampleRate() : 1.0);
+    onDelayChanged(state_.selectedTrackId, juce::jlimit(-100.0, 100.0, v));
 }
 
-void DelayOverridePanel::paintContent(juce::Graphics& g, juce::Rectangle<int>)
+void InspectorPanel::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
 {
-    // small diamond + link icons next to the units combo
-    auto row = units_.getBounds();
-    auto diamond = juce::Rectangle<float>(12.0f, 12.0f).withCentre({ (float) row.getRight() + 22.0f, (float) row.getCentreY() });
-    juce::Path p;
-    p.addQuadrilateral(diamond.getCentreX(), diamond.getY(), diamond.getRight(), diamond.getCentreY(),
-                       diamond.getCentreX(), diamond.getBottom(), diamond.getX(), diamond.getCentreY());
-    g.setColour(textDim);
-    g.strokePath(p, juce::PathStrokeType(1.4f));
-    drawLinkIcon(g, linkButton_.getBounds().toFloat().withSizeKeepingCentre(20.0f, 12.0f), linkButton_.getToggleState() ? accent : textDim);
-}
-
-// ---- ReferenceTrackPanel ----------------------------------------------------------------------
-
-ReferenceTrackPanel::ReferenceTrackPanel(const UiState& state)
-    : PanelComponent("Reference Track",
-                     "REFERENCE TRACK\nThe mic the other mics of the selected group are aligned to. It is chosen "
-                     "automatically (earliest arrival - usually the closest mic); pick another mic here to align the "
-                     "group to it instead. Only mics of the selected group are listed."),
-      state_(state)
-{
-    addAndMakeVisible(combo_);
-    combo_.setTextWhenNothingSelected("No group selected");
-    combo_.setTooltip("Reference of the selected group - the other mics are aligned to this one");
-    combo_.onChange = [this]
-    {
-        const int idx = combo_.getSelectedItemIndex();
-        if (idx >= 0 && idx < (int) ids_.size() && onReferenceChosen)
-            onReferenceChosen(state_.selectedGroupIdx, ids_[(size_t) idx]);
-    };
-}
-
-void ReferenceTrackPanel::resized()
-{
-    combo_.setBounds(contentArea().reduced(16, 0).removeFromTop(36));
-}
-
-void ReferenceTrackPanel::refresh()
-{
-    combo_.clear(juce::dontSendNotification);
-    ids_.clear();
-    const auto* g = state_.group(state_.selectedGroupIdx);
-    if (g == nullptr)
-    {
-        combo_.setEnabled(false);
-        caption_ = state_.hasAnalysis() ? "Select a group to see its reference." : "Auto-selected after ALIGN ALL (earliest arrival).";
-        repaint();
-        return;
-    }
-    combo_.setEnabled(true);
-    int sel = 0;
-    for (int id : g->trackIds)
-    {
-        const bool isRef = id == g->referenceTrackId;
-        combo_.addItem(state_.trackName(id) + (isRef ? " (reference)" : ""), (int) ids_.size() + 1);
-        if (isRef)
-            sel = (int) ids_.size() + 1;
-        ids_.push_back(id);
-    }
-    combo_.setSelectedId(sel, juce::dontSendNotification);
-    caption_ = state_.isManualReference(state_.selectedGroupIdx)
-                   ? "chosen by you. Pick another mic to align the group to it."
-                   : "auto-selected: earliest arrival. Change to align to a different mic.";
-    repaint();
-}
-
-void ReferenceTrackPanel::paintContent(juce::Graphics& g, juce::Rectangle<int> area)
-{
-    auto r = area.reduced(16, 0).withTrimmedTop(40);
-    g.setColour(textDim);
-    g.setFont(font(11.0f));
-    g.drawFittedText(caption_, r.removeFromTop(34), juce::Justification::topLeft, 2);
-}
-
-// ---- PolarityPanel ----------------------------------------------------------------------------
-
-PolarityPanel::PolarityPanel(const UiState& state)
-    : PanelComponent("Polarity",
-                     "POLARITY\nFlip the polarity of the selected mic. AlignPro sets this automatically when the "
-                     "correlation peak with the reference is negative (e.g. snare bottom); use the button to override."),
-      state_(state)
-{
-    addAndMakeVisible(button_);
-    button_.setClickingTogglesState(false);
-    button_.setTooltip("Invert the polarity of the selected mic (lit = inverted)");
-    button_.onClick = [this]
-    {
-        if (const auto* t = state_.selectedTrack(); t != nullptr && onToggled)
-            onToggled(t->trackId, ! t->alignment.polarityInverted);
-    };
-}
-
-void PolarityPanel::resized()
-{
-    button_.setBounds(contentArea().reduced(16, 0).removeFromTop(40));
-}
-
-void PolarityPanel::refresh()
-{
+    auto r = area.reduced(16, 0);
     const auto* t = state_.selectedTrack();
-    button_.setEnabled(t != nullptr);
-    button_.setToggleState(t != nullptr && t->alignment.polarityInverted, juce::dontSendNotification);
-    button_.repaint();
-}
-
-void PolarityPanel::PolarityButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
-{
-    auto r = getLocalBounds().toFloat().reduced(0.5f);
-    const bool on = getToggleState();
-    auto fill = on ? accentDeep.withAlpha(0.3f) : panelRaised;
-    if (highlighted) fill = fill.brighter(0.08f);
-    if (down) fill = fill.darker(0.1f);
-    g.setColour(fill);
-    g.fillRoundedRectangle(r, 8.0f);
-    g.setColour(on ? accent : borderLight);
-    g.drawRoundedRectangle(r, 8.0f, 1.0f);
-    auto area = getLocalBounds();
-    const auto colour = isEnabled() ? (on ? accent : textPrimary) : textFaint;
-    g.setFont(font(14.0f, true));
-    const int w = juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), "Invert Polarity");
-    auto inner = area.withSizeKeepingCentre(w + 30, area.getHeight());
-    drawPolarityGlyph(g, inner.removeFromLeft(20).withSizeKeepingCentre(18, 18).toFloat(), colour, 1.8f);
-    inner.removeFromLeft(10);
-    g.setColour(colour);
-    g.drawText("Invert Polarity", inner, juce::Justification::centredLeft);
-}
-
-// ---- ListenPanel ------------------------------------------------------------------------------
-
-ListenPanel::ListenPanel(juce::RangedAudioParameter& listenBeforeParam)
-    : attachment_(listenBeforeParam, [this](float v) { toggle_.setRightSelected(v < 0.5f); }, nullptr)
-{
-    addAndMakeVisible(toggle_);
-    addAndMakeVisible(icon_);
-    toggle_.onChange = [this](bool after)
-    {
-        attachment_.setValueAsCompleteGesture(after ? 0.0f : 1.0f);
-        if (onListenChanged)
-            onListenChanged(! after);
-    };
-    icon_.onClick = [this] { toggle_.setRightSelected(! toggle_.isRightSelected(), juce::sendNotification); };
-    toggle_.setTooltips("Listen BEFORE: the raw, unaligned signal of this track",
-                        "Listen AFTER: the aligned and corrected signal (normal operation)");
-    icon_.setTooltip("Toggle between hearing this track before and after alignment");
-    attachment_.sendInitialUpdate();
-}
-
-void ListenPanel::resized()
-{
-    auto r = getLocalBounds().reduced(16, 0);
-    r.removeFromLeft(70);
-    icon_.setBounds(r.removeFromRight(40).withSizeKeepingCentre(40, 40));
-    r.removeFromRight(10);
-    toggle_.setBounds(r.withSizeKeepingCentre(r.getWidth(), 40));
-}
-
-void ListenPanel::paint(juce::Graphics& g)
-{
-    drawPanel(g, getLocalBounds().toFloat());
-    auto r = getLocalBounds().reduced(16, 0).removeFromLeft(70);
+    const bool any = state_.selectedTrackId >= 0;
+    g.setColour(any ? textPrimary : textFaint);
+    g.setFont(font(16.0f, true));
+    g.drawText(any ? state_.trackName(state_.selectedTrackId) : juce::String("No track selected"),
+               r.removeFromTop(24), juce::Justification::centredLeft, true);
+    juce::String line = "Click a track on the left";
+    if (t != nullptr && t->isReference)
+        line = "Reference of its group";
+    else if (t != nullptr && t->groupIndex >= 0)
+        line = "Phase match " + juce::String(t->alignment.correlationBefore, 2) + " before, "
+             + juce::String(t->alignment.correlationAfter, 2) + " after";
+    else if (any)
+        line = "Not in a group, so not aligned";
     g.setColour(textDim);
-    g.setFont(labelFont());
-    g.drawText("LISTEN", r, juce::Justification::centredLeft);
-}
-
-// ---- StatusBar --------------------------------------------------------------------------------
-
-StatusBar::StatusBar(juce::RangedAudioParameter& bypassParam)
-    : attachment_(bypassParam, [this](float v) { bypass_.setToggleState(v > 0.5f, juce::dontSendNotification); }, nullptr)
-{
-    addAndMakeVisible(bypass_);
-    bypass_.getProperties().set("style", "outline");
-    bypass_.setClickingTogglesState(true);
-    bypass_.onClick = [this]
-    {
-        attachment_.setValueAsCompleteGesture(bypass_.getToggleState() ? 1.0f : 0.0f);
-        if (onBypassChanged)
-            onBypassChanged(bypass_.getToggleState());
-    };
-    bypass_.setTooltip("Bypass this instance (the track passes through unaligned, latency is kept)");
-    attachment_.sendInitialUpdate();
-}
-
-void StatusBar::resized()
-{
-    bypass_.setBounds(getLocalBounds().reduced(16, 0).removeFromRight(130).withSizeKeepingCentre(130, 40));
-}
-
-void StatusBar::setStatus(juce::String line1, juce::String line2, bool ok)
-{
-    line1_ = std::move(line1);
-    line2_ = std::move(line2);
-    ok_ = ok;
-    repaint();
-}
-
-void StatusBar::setAnalysing(bool analysing)
-{
-    if (analysing == analysing_)
-        return;
-    analysing_ = analysing;
-    if (analysing)
-        startTimerHz(30);
-    else
-        stopTimer();
-    repaint();
-}
-
-void StatusBar::timerCallback()
-{
-    spin_ += 0.25f;
-    if (spin_ > juce::MathConstants<float>::twoPi)
-        spin_ -= juce::MathConstants<float>::twoPi;
-    repaint(0, 0, 60, getHeight());
-}
-
-void StatusBar::paint(juce::Graphics& g)
-{
-    drawPanel(g, getLocalBounds().toFloat());
-    auto r = getLocalBounds().reduced(16, 0);
-    auto icon = r.removeFromLeft(30).withSizeKeepingCentre(24, 24).toFloat();
-    if (analysing_)
-        drawSpinner(g, icon, accent, spin_);
-    else if (ok_)
-        drawCheckCircle(g, icon, green);
-    else
-    {
-        g.setColour(textFaint);
-        g.drawEllipse(icon.reduced(1.0f), 1.5f);
-    }
-    r.removeFromLeft(12);
-    auto top = r.removeFromTop(r.getHeight() / 2).withTrimmedTop(16);
-    g.setColour(textPrimary);
-    g.setFont(font(15.0f, true));
-    g.drawText(line1_, top, juce::Justification::centredLeft);
-    g.setColour(textDim);
-    g.setFont(font(12.0f));
-    g.drawText(line2_, r.withTrimmedBottom(16), juce::Justification::centredLeft);
+    g.setFont(font(12.5f));
+    g.drawText(line, r.removeFromTop(20), juce::Justification::centredLeft, true);
 }
 
 // ---- Toast --------------------------------------------------------------------------------------

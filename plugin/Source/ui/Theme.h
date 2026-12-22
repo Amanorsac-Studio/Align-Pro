@@ -1,15 +1,16 @@
 // Shared colours, fonts and drawing helpers for the AlignPro editor (docs/UI_BRIEF.md).
-// The editor is designed at a fixed 1536 x 1024 canvas and scaled with an AffineTransform,
+// The editor is designed at a fixed 1280 x 800 canvas and scaled with an AffineTransform,
 // so all sizes here are in design pixels.
 #pragma once
 #include <alignpro/Engine.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 
 namespace alignpro_plugin {
 namespace theme {
 
-constexpr int kDesignWidth  = 1536;
-constexpr int kDesignHeight = 1024;
+constexpr int kDesignWidth  = 1280;
+constexpr int kDesignHeight = 800;
 
 inline const juce::Colour background  { 0xff0b1220 };
 inline const juce::Colour panel       { 0xff111a2b };
@@ -54,15 +55,11 @@ void drawWaveGlyph(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour col
 void drawPolarityGlyph(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, float stroke = 1.6f);
 void drawChevron(juce::Graphics& g, juce::Rectangle<float> r, bool pointingDown, juce::Colour colour);
 void drawGearIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
-void drawDiskIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
-void drawFolderIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
-void drawResetIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 /// Curved arrow pointing back to the left (undo).
 void drawUndoIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 /// Partial ring used as a spinner; `angle` in radians rotates it.
 void drawSpinner(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, float angle);
 void drawCheckCircle(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
-void drawLinkIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 /// Small pencil (edit) icon.
 void drawPencilIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour);
 
@@ -73,7 +70,7 @@ void drawPlaceholder(juce::Graphics& g, juce::Rectangle<int> area,
                      const juce::String& textPrimary = "Press ALIGN ALL to analyse");
 
 /// Text shown wherever nothing has been analysed yet.
-inline const char* const kNotAnalysedHint = "Insert AlignPro on every mic of the source, play 10 s, then ALIGN ALL";
+inline const char* const kNotAnalysedHint = "Press ALIGN ALL to see this view";
 
 } // namespace theme
 
@@ -110,7 +107,12 @@ struct UiState {
     std::vector<Instance> instances;     ///< every registered plugin instance (analysed or not)
     int  selectedTrackId  = -1;
     int  selectedGroupIdx = -1;
-    bool manualMode       = false;
+    bool advanced         = false;   ///< Advanced toggle: inspector, views, manual grouping
+    bool listenBefore     = false;   ///< the session currently plays unaligned
+    bool araActive        = false;   ///< audio is read from the DAW's clips, no playback needed
+    float listenSeconds   = 0.0f;    ///< audio heard so far (shortest instance with signal)
+    int  readyCount       = 0;       ///< instances that have audio to analyse
+    std::vector<int> silentIds;      ///< delivered no audio to the last analysis
     bool unitsSamples     = false;   ///< delay override box in samples instead of ms
     int  thisInstanceId   = -1;
 
@@ -120,6 +122,8 @@ struct UiState {
     /// Name from the analysis, else from the instance registry, else "Track <id>".
     juce::String trackName(int trackId) const;
     bool hasAnalysis() const { return ! analysis.tracks.empty(); }
+    bool isSilent(int trackId) const { return std::find(silentIds.begin(), silentIds.end(), trackId) != silentIds.end(); }
+    bool hasInstance(int trackId) const;
     bool isManualReference(int groupIdx) const;
     /// Registered instances that belong to no group (registration order).
     std::vector<int> ungroupedIds() const;

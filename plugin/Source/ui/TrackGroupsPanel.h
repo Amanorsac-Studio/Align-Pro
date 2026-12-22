@@ -2,7 +2,7 @@
 // correlation, polarity glyph) and an UNGROUPED section listing every registered instance that
 // belongs to no group. Click selects a track; double-click a name renames it inline; right-click
 // offers reference / group / rename options; dragging a row onto a group card moves it.
-// "+" in the header and "+ Add Group" at the bottom add a group.
+// Simple mode shows name, delay and a match meter; Advanced adds numbers, polarity and "+ Add group".
 #pragma once
 #include "HeaderBar.h"
 #include "Theme.h"
@@ -81,8 +81,7 @@ private:
     std::set<int> collapsed_;
     juce::Viewport viewport_;
     List list_ { *this };
-    IconButton addButton { IconButton::Icon::Plus };
-    juce::TextButton addGroupButton { "+  Add Group" };
+    juce::TextButton addGroupButton { "+  Add group" };
     friend class List;
 };
 

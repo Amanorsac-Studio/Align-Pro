@@ -1,11 +1,11 @@
-// AlignPro editor (docs/UI_BRIEF.md). Designed on a fixed 1536 x 1024 canvas (`content_`)
+// AlignPro editor. The default view answers three questions: which mics belong together, did it
+// work, how does it sound before / after. Everything else sits behind the Advanced toggle, which
+// is remembered on this computer. Designed on a fixed 1280 x 800 canvas (`content_`)
 // that is scaled with an AffineTransform so the whole interface resizes proportionally with a
 // fixed aspect ratio. Reads only the SessionBus SessionAnalysis + APVTS - never DSP objects.
 #pragma once
 #include "PluginProcessor.h"
 #include "ui/AlignProLookAndFeel.h"
-#include "ui/CorrelationBar.h"
-#include "ui/GlobalCorrelationPanel.h"
 #include "ui/HeaderBar.h"
 #include "ui/LicenseGate.h"
 #include "ui/MatrixView.h"
@@ -58,13 +58,20 @@ private:
     void pullInstances();
     void selectTrack(int trackId, int groupIdx);
     void refreshAll();
-    void refreshPresetBox();
     void showSettingsMenu();
-    void showPresetsMenu();
+    void setAdvanced(bool on);
+    /// Clicked ALIGN ALL: starts the analysis or says what is missing.
+    void alignAll();
+    /// Pushes this instance's amount to the session and re-measures the result with it.
+    void applyAmountToSession();
+    /// True (with a message) while an analysis runs: edits made now would be lost.
+    bool busy();
+    static std::unique_ptr<juce::PropertiesFile> preferences();
     void promptSavePreset();
     void promptRenameThisTrack();
     void renameTrack(int trackId, const juce::String& name);
     void updateStatus();
+    void updateResult(bool analysing);
     void showHelp();
     void undo();
     void toast(const juce::String& text) { toast_.show(text); }
@@ -76,26 +83,21 @@ private:
     AlignProLookAndFeel lookAndFeel_;
     UiState state_;
     int lastVersion_ = -1;
-    int ticks_ = 0;
     bool wasAnalysing_ = false;
+    bool rememberUi_ = true;        ///< off for screenshot runs
 
     juce::Component content_;
     HeaderBar header_;
-    ModeTabs modeTabs_;
-    GlobalCorrelationPanel globalCorrelation_ { state_ };
+    ResultPanel result_;
     TrackGroupsPanel trackGroups_ { state_ };
     AlignAllButton alignAll_;
     ViewTabs viewTabs_ { { "WAVEFORMS", "PHASE", "MATRIX" } };
     WaveformAlignmentView waveform_ { state_ };
     PhaseCorrectionView phase_ { state_ };
     MatrixView matrix_ { state_ };
-    CorrelationBar correlation_ { state_ };
-    StatusBar statusBar_;
+    ComparePanel compare_;
+    InspectorPanel inspector_ { state_ };
     ControlPanel control_;
-    DelayOverridePanel delayOverride_ { state_ };
-    ReferenceTrackPanel reference_ { state_ };
-    PolarityPanel polarity_ { state_ };
-    ListenPanel listen_;
     Toast toast_;
     juce::TooltipWindow tooltips_ { &content_, 500 };
     LicenseGate licenseGate_;

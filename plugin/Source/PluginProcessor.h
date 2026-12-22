@@ -38,6 +38,7 @@ class AlignProProcessor final : public juce::AudioProcessor,
 #endif
                                 private juce::AudioProcessorValueTreeState::Listener,
                                 private SessionBus::Listener,
+                                private SessionBus::CaptureSource,
                                 private juce::AsyncUpdater
 {
 public:
@@ -108,6 +109,10 @@ public:
 
     /// Starts an "Align All" on the SessionBus with this instance's engine settings.
     void alignAll();
+    /// Sets a parameter on every instance of the session. Message thread.
+    void setSessionParameter(const char* parameterID, float value);
+    /// Real (not normalised) value of a parameter.
+    float parameterValue(const char* parameterID) const { return apvts_.getRawParameterValue(parameterID)->load(); }
     alignpro::EngineSettings engineSettings() const;
 
     // Preset slots A/B/C/D (kept in the state, not exposed in the UI) + named presets
@@ -137,17 +142,24 @@ private:
     void render(juce::AudioBuffer<float>& buffer, bool forceBypass);
     void sessionAnalysisChanged() override;
     void sessionSettingsChanged() override;   ///< mirrors the bus name / userNamed flag
+    void sessionParameterRequested(const juce::String& parameterID, float value) override;
     void pullOwnResult();
-    void snapshotCapture(std::vector<float>& out) const;
+    /// Hands a result (or "none" = play the track as recorded) to the audio thread.
+    void applyResult(bool valid, double delayMs, bool polarity, const std::vector<alignpro::AllpassSection>& sections);
+    // SessionBus::CaptureSource
+    SessionBus::CaptureStatus captureStatus() const override;
+    void snapshotLive(SessionBus::Capture& out) const override;
+    bool offlineRange(juce::Range<juce::int64>& out) const override;
+    void probeOffline(juce::int64 from, juce::int64 step, int count, std::vector<float>& rms) const override;
+    bool readOffline(juce::int64 from, juce::int64 length, std::vector<float>& out) const override;
 #if JucePlugin_Enable_ARA
-    /// Message thread: reads the first playback region's audio source (mono mix, <= 30 s).
-    bool snapshotARASource(std::vector<float>& out) const;
     void pushResultToARA(const alignpro::TrackAnalysis& t);
 #endif
     void storeParamsToSlot(int slot);
     void loadParamsFromSlot(int slot);
     juce::ValueTree paramsToTree() const;
     void treeToParams(const juce::ValueTree& t);
+    static bool isPresetParameter(const juce::String& id);
 
     juce::AudioProcessorValueTreeState apvts_;
     std::atomic<float>* pAmount_           = nullptr;
@@ -169,7 +181,10 @@ private:
     amanorsacstudio::LicenseClient licenseClient_;
 
     // ---- alignment result pushed message thread -> audio thread ---------------------------
-    std::atomic<double> resultDelaySamples_ { 0.0 };
+    std::atomic<bool>   hasResult_ { false };
+    std::atomic<double> resultDelayMs_ { 0.0 };
+    double              legacyDelaySamples_ = 0.0;          ///< 1.0.x state, waiting for the sample rate
+    bool                hasLegacyDelay_ = false;
     std::atomic<bool>   resultPolarity_ { false };
     std::atomic<int>    resultVersion_ { 0 };
     int                 appliedVersion_ = -1;
@@ -191,6 +206,12 @@ private:
     std::vector<float>  capture_;
     std::atomic<int>    captureWritePos_ { 0 };
     std::atomic<bool>   captureFilled_ { false };
+    /// Odd while the audio thread updates the ring; lets a reader get a consistent (position,
+    /// song time) pair without a lock.
+    std::atomic<juce::uint32> captureSeq_ { 0 };
+    std::atomic<juce::int64>  captureEnd_ { 0 };      ///< song position right after the newest sample
+    std::atomic<bool>         captureTimed_ { false };
+    std::atomic<float>        capturePeak_ { 0.0f };
 
     // ---- presets --------------------------------------------------------------------------
     int currentSlot_ = 0;

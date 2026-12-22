@@ -110,7 +110,7 @@ public:
     }
 
 private:
-    // Card sizing, design pixels (the editor's fixed 1536x1024 canvas - see Theme.h). The hero
+    // Card sizing, design pixels (the editor's fixed 1280x800 canvas - see Theme.h). The hero
     // block (title/subtitle/field/button/status) is vertically centred in the panel rather than
     // pinned to the top, since this panel is much taller than a typical activation dialog.
     static constexpr int kCardWidth  = 640;

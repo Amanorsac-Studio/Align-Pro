@@ -71,7 +71,7 @@ void PhaseCorrectionView::paintContent(juce::Graphics& g, juce::Rectangle<int> a
         g.drawLine(plot.getX(), y, plot.getRight(), y, 1.0f);
     }
     struct Tick { float hz; const char* label; };
-    static const Tick ticks[] = { { 20.0f, "20" }, { 50.0f, nullptr }, { 100.0f, "100" }, { 200.0f, nullptr }, { 500.0f, nullptr },
+    static const Tick ticks[] = { { 20.0f, "20 Hz" }, { 50.0f, nullptr }, { 100.0f, "100" }, { 200.0f, nullptr }, { 500.0f, nullptr },
                                   { 1000.0f, "1k" }, { 2000.0f, nullptr }, { 5000.0f, nullptr }, { 10000.0f, "10k" }, { 20000.0f, "20k" } };
     for (auto& t : ticks)
     {
@@ -84,14 +84,11 @@ void PhaseCorrectionView::paintContent(juce::Graphics& g, juce::Rectangle<int> a
             g.drawText(t.label, juce::Rectangle<int>((int) x - 20, axisRow.getY() + 3, 40, 16), juce::Justification::centred);
         }
     }
-    g.setColour(textFaint);
-    g.setFont(font(10.0f));
-    g.drawText("Hz", axisRow.removeFromRight(24).withTrimmedTop(3), juce::Justification::centredRight);
 
     const auto* t = state_.selectedTrack();
     if (t == nullptr || t->correction.bandPhaseBefore.empty())
     {
-        drawPlaceholder(g, plot.toNearestInt(), state_.hasAnalysis() ? (t != nullptr && t->isReference ? "Reference track - no correction" : "Select a track")
+        drawPlaceholder(g, plot.toNearestInt(), state_.hasAnalysis() ? (t != nullptr && t->isReference ? "This is the reference. Select another mic." : "Nothing to show for this track. Press ALIGN ALL.")
                                                                      : "Press ALIGN ALL to analyse");
         return;
     }

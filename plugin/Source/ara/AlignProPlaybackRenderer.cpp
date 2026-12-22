@@ -4,19 +4,7 @@
 
 namespace alignpro_plugin {
 
-namespace {
-/// 3rd-order Lagrange interpolation over nodes {-1, 0, 1, 2} evaluated at t in [0, 1].
-/// Writes out[i] from in[i .. i+3] (in must hold n + 3 samples).
-void lagrangeRead(const float* in, float* out, int n, float t) noexcept
-{
-    const float cm1 = -t * (t - 1.0f) * (t - 2.0f) / 6.0f;
-    const float c0  = (t + 1.0f) * (t - 1.0f) * (t - 2.0f) / 2.0f;
-    const float c1  = -(t + 1.0f) * t * (t - 2.0f) / 2.0f;
-    const float c2  = (t + 1.0f) * t * (t - 1.0f) / 6.0f;
-    for (int i = 0; i < n; ++i)
-        out[i] = cm1 * in[i] + c0 * in[i + 1] + c1 * in[i + 2] + c2 * in[i + 3];
-}
-} // namespace
+using Sinc = alignpro::SincInterpolator;
 
 AlignProPlaybackRenderer::AlignProPlaybackRenderer(ARA::PlugIn::DocumentController* dc)
     : juce::ARAPlaybackRenderer(dc)
@@ -119,14 +107,6 @@ void AlignProPlaybackRenderer::willDestroyRegionSequence(juce::ARARegionSequence
 
 // ---- message-thread accessors used by the processor ----------------------------------------
 
-AlignProAudioSource* AlignProPlaybackRenderer::primaryAudioSource() const
-{
-    const auto& regions = getPlaybackRegions();
-    if (regions.empty())
-        return nullptr;
-    return regions.front()->getAudioModification()->getAudioSource<AlignProAudioSource>();
-}
-
 std::vector<AlignProAudioSource*> AlignProPlaybackRenderer::audioSources() const
 {
     std::vector<AlignProAudioSource*> out;
@@ -139,12 +119,102 @@ std::vector<AlignProAudioSource*> AlignProPlaybackRenderer::audioSources() const
     return out;
 }
 
-juce::int64 AlignProPlaybackRenderer::primaryRegionStartInSource() const
+juce::Range<juce::int64> AlignProPlaybackRenderer::timelineRange(double hostRate) const
 {
-    const auto& regions = getPlaybackRegions();
-    if (regions.empty())
-        return 0;
-    return std::max<juce::int64>(0, regions.front()->getStartInAudioModificationSamples());
+    juce::Range<juce::int64> all;
+    for (auto* region : getPlaybackRegions())
+    {
+        const auto r = region->getSampleRange(hostRate, juce::ARAPlaybackRegion::IncludeHeadAndTail::no);
+        if (! r.isEmpty())
+            all = all.isEmpty() ? r : all.getUnionWith(r);
+    }
+    return all;
+}
+
+bool AlignProPlaybackRenderer::readTimeline(double hostRate, juce::int64 from, juce::int64 length,
+                                            std::vector<float>& mono) const
+{
+    mono.assign((size_t) std::max<juce::int64>(0, length), 0.0f);
+    bool any = false;
+    const juce::Range<juce::int64> wanted(from, from + length);
+    for (auto* region : getPlaybackRegions())
+    {
+        auto* source = region->getAudioModification()->getAudioSource<AlignProAudioSource>();
+        if (source == nullptr || ! source->isSampleAccessEnabled())
+            continue;
+        const auto range = region->getSampleRange(hostRate, juce::ARAPlaybackRegion::IncludeHeadAndTail::no);
+        const auto part  = range.getIntersectionWith(wanted);
+        if (part.isEmpty())
+            continue;
+        juce::ARAAudioSourceReader reader(source);
+        if (! reader.isValid())
+            continue;
+        const double ratio = source->getSampleRate() / hostRate;
+        const bool sameRate = std::abs(ratio - 1.0) < 1.0e-9;
+        std::unique_ptr<Sinc> own;
+        if (ratio > 1.0 && ! sameRate)
+            own = std::make_unique<Sinc>(1.0 / ratio);
+        const auto& sinc = own != nullptr ? *own : Sinc::fullBand();
+        const int numCh = std::max(1, (int) source->getChannelCount());
+        const int chunkOut = 32768;
+        juce::AudioBuffer<float> block(numCh, (int) std::ceil(chunkOut * ratio) + Sinc::kTaps + 2);
+        for (auto pos = part.getStart(); pos < part.getEnd(); pos += chunkOut)
+        {
+            const int num = (int) std::min<juce::int64>(chunkOut, part.getEnd() - pos);
+            const double first = (double) region->getStartInAudioModificationSamples() + (double) (pos - range.getStart()) * ratio;
+            const auto base = (juce::int64) std::floor(first);
+            const int need = (int) std::ceil(num * ratio) + Sinc::kTaps + 2;
+            if (! reader.read(block.getArrayOfWritePointers(), numCh, base - Sinc::kBefore, need))
+                continue;
+            for (int c = 1; c < numCh; ++c)
+                block.addFrom(0, 0, block, c, 0, need);
+            const float* x = block.getReadPointer(0) + Sinc::kBefore;
+            float* dst = mono.data() + (pos - from);
+            const float gain = 1.0f / (float) numCh;
+            for (int i = 0; i < num; ++i)
+            {
+                if (sameRate) { dst[i] += x[i] * gain; continue; }
+                const double p = first - (double) base + i * ratio;
+                const int ip = (int) p;
+                dst[i] += sinc.read(x + ip, p - ip) * gain;
+            }
+            any = true;
+        }
+    }
+    return any;
+}
+
+void AlignProPlaybackRenderer::probeTimeline(double hostRate, juce::int64 from, juce::int64 step, int count,
+                                             std::vector<float>& rms) const
+{
+    constexpr int kProbe = 4096;
+    juce::AudioBuffer<float> block;
+    for (auto* region : getPlaybackRegions())
+    {
+        auto* source = region->getAudioModification()->getAudioSource<AlignProAudioSource>();
+        if (source == nullptr || ! source->isSampleAccessEnabled())
+            continue;
+        const auto range = region->getSampleRange(hostRate, juce::ARAPlaybackRegion::IncludeHeadAndTail::no);
+        const double ratio = source->getSampleRate() / hostRate;
+        juce::ARAAudioSourceReader reader(source);
+        if (! reader.isValid())
+            continue;
+        const int numCh = std::max(1, (int) source->getChannelCount());
+        block.setSize(numCh, kProbe, false, false, true);
+        for (int k = 0; k < count; ++k)
+        {
+            // several short looks per step, so a hit between two probes is not missed
+            for (int sub = 0; sub < 4; ++sub)
+            {
+                const auto pos = from + step * k + step * sub / 4;
+                if (! range.contains(pos))
+                    continue;
+                const auto src = (juce::int64) ((double) region->getStartInAudioModificationSamples() + (double) (pos - range.getStart()) * ratio);
+                if (reader.read(block.getArrayOfWritePointers(), numCh, src, kProbe))
+                    rms[(size_t) k] = std::max(rms[(size_t) k], block.getRMSLevel(0, 0, kProbe));
+            }
+        }
+    }
 }
 
 // ---- lifecycle -------------------------------------------------------------------------------
@@ -159,8 +229,9 @@ void AlignProPlaybackRenderer::prepareToPlay(double sampleRate, int maximumSampl
         sampleRate_  = sampleRate;
         maxBlock_    = std::max(1, maximumSamplesPerBlock);
         numChannels_ = std::clamp(numChannels, 1, 2);
-        readBuffer_.setSize(2, maxBlock_ + 3, false, true, false);
         slotBuffer_.setSize(2, maxBlock_, false, true, false);
+        fadeBuffer_.setSize(2, maxBlock_, false, true, false);
+        Sinc::fullBand();   // build the shared table off the audio thread
         prepared_ = true;
     }
     rebuildSlots();
@@ -236,6 +307,7 @@ void AlignProPlaybackRenderer::rebuildSlots()
     if (! prepared_)
         return;
 
+    double maxRatio = 1.0;
     for (auto* region : getPlaybackRegions())
     {
         auto* source = region->getAudioModification()->getAudioSource<AlignProAudioSource>();
@@ -245,6 +317,10 @@ void AlignProPlaybackRenderer::rebuildSlots()
         slot->region = region;
         slot->source = source;
         slot->reader = std::make_unique<juce::ARAAudioSourceReader>(source);
+        slot->ratio  = source->getSampleRate() > 0.0 ? source->getSampleRate() / sampleRate_ : 1.0;
+        if (slot->ratio > 1.0 + 1.0e-9)
+            slot->lowpass = std::make_unique<Sinc>(1.0 / slot->ratio);
+        maxRatio = std::max(maxRatio, slot->ratio);
         for (auto& ch : slot->chain)
         {
             ch.prepare(sampleRate_, maxBlock_, 0);
@@ -258,6 +334,7 @@ void AlignProPlaybackRenderer::rebuildSlots()
         }
         slots_.push_back(std::move(slot));
     }
+    readBuffer_.setSize(2, (int) std::ceil(maxBlock_ * maxRatio) + Sinc::kTaps + 4, false, true, false);
 }
 
 // ---- rendering (audio thread) ----------------------------------------------------------------
@@ -270,15 +347,20 @@ bool AlignProPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer, ju
     buffer.clear();
 
     const juce::SpinLock::ScopedTryLockType lock(slotLock_);
-    if (! lock.isLocked() || ! prepared_ || n <= 0 || n > maxBlock_)
+    if (! lock.isLocked() || ! prepared_ || n <= 0)
         return true;     // silence while slots are being rebuilt (never block the audio thread)
     if (! positionInfo.getIsPlaying())
         return true;
 
     const juce::int64 blockStart = positionInfo.getTimeInSamples().orFallback(0);
     const int numCh = std::min(buffer.getNumChannels(), 2);
-    for (auto& slot : slots_)
-        renderSlot(*slot, buffer, blockStart, numCh);
+    // some hosts send blocks larger than announced: render them in pieces
+    for (int done = 0; done < n; done += maxBlock_)
+    {
+        juce::AudioBuffer<float> part(buffer.getArrayOfWritePointers(), numCh, done, std::min(maxBlock_, n - done));
+        for (auto& slot : slots_)
+            renderSlot(*slot, part, blockStart + done, numCh);
+    }
     return true;
 }
 
@@ -286,23 +368,30 @@ void AlignProPlaybackRenderer::renderSlot(Slot& slot, juce::AudioBuffer<float>& 
 {
     if (slot.region == nullptr || slot.source == nullptr || slot.reader == nullptr || ! slot.reader->isValid())
         return;
-    // Only same-rate sources are rendered (documented gap: no sample-rate conversion).
-    if (! juce::exactlyEqual((double) slot.source->getSampleRate(), sampleRate_))
-        return;
-
     const int n = out.getNumSamples();
     const auto blockRange    = juce::Range<juce::int64>::withStartAndLength(blockStart, n);
     const auto playbackRange = slot.region->getSampleRange(sampleRate_, juce::ARAPlaybackRegion::IncludeHeadAndTail::no);
     const auto renderRange   = blockRange.getIntersectionWith(playbackRange);
     if (renderRange.isEmpty())
         return;
-    const juce::int64 modOffset = slot.region->getStartInAudioModificationSamples() - playbackRange.getStart();
 
     // ---- pick up a new alignment result (lock-free; retried next block if the writer is busy) ----
     const int version = slot.source->version();
-    if (version != slot.appliedVersion && slot.source->tryCopyAlignment(slot.state))
-    {
+    const bool stateChanged = version != slot.appliedVersion && slot.source->tryCopyAlignment(slot.state);
+    if (stateChanged)
         slot.appliedVersion = version;
+    if (live_.hasResult)
+    {
+        if (slot.appliedLiveVersion != liveSectionsVersion_)
+        {
+            slot.appliedLiveVersion = liveSectionsVersion_;
+            for (auto& ch : slot.chain)
+                ch.setSections(liveSections_.data(), numLiveSections_);
+        }
+    }
+    else if (stateChanged || slot.appliedLiveVersion != -1)
+    {
+        slot.appliedLiveVersion = -1;
         for (auto& ch : slot.chain)
             ch.setSections(slot.state.sections.data(), slot.state.numSections);
     }
@@ -314,39 +403,93 @@ void AlignProPlaybackRenderer::renderSlot(Slot& slot, juce::AudioBuffer<float>& 
     float amount  = 0.0f;
     if (! bypass)
     {
-        delay    = (slot.state.valid ? slot.state.delaySamples : 0.0) + live_.delayOverrideSamples;
-        polarity = (slot.state.valid && slot.state.polarityInverted) != live_.polarityInvert;
+        delay    = (live_.hasResult ? live_.resultDelaySamples : slot.state.valid ? slot.state.delaySamples : 0.0)
+                 + live_.delayOverrideSamples;
+        polarity = (live_.hasResult ? live_.resultPolarity : slot.state.valid && slot.state.polarityInverted)
+                != live_.polarityInvert;
         amount   = live_.amount;
     }
     const double maxDelay = kMaxDelaySeconds * sampleRate_;
     delay = std::clamp(delay, -maxDelay, maxDelay);
 
-    // Output sample i is source sample (renderStart + modOffset + i - delay). Split the delay into
-    // an integer part (read position) and a fraction (Lagrange). A negative delay simply reads
-    // later source samples: no latency is needed for advancing a track.
-    const auto   dInt = (juce::int64) std::floor(delay);
-    const double frac = delay - (double) dInt;
-    const int    num  = (int) renderRange.getLength();
-    const int    startInBuffer = (int) (renderRange.getStart() - blockStart);
-    const juce::int64 readStart = renderRange.getStart() + modOffset - dInt - 2;
-
-    if (! slot.reader->read(&readBuffer_, 0, num + 3, readStart, true, true))
+    const int num = (int) renderRange.getLength();
+    const int startInBuffer = (int) (renderRange.getStart() - blockStart);
+    if (! readSlot(slot, delay, renderRange.getStart(), num, numCh, slotBuffer_))
         return;     // sample access not granted (or reader busy): leave silence
+
+    // A changed delay (new result, Before / After, nudge) is cross-faded over the block.
+    if (slot.started && std::abs(delay - slot.delay) > 1.0e-6
+        && readSlot(slot, slot.delay, renderRange.getStart(), num, numCh, fadeBuffer_))
+        for (int c = 0; c < numCh; ++c)
+        {
+            float* a = slotBuffer_.getWritePointer(c);
+            const float* b = fadeBuffer_.getReadPointer(c);
+            for (int i = 0; i < num; ++i)
+                a[i] = b[i] + (a[i] - b[i]) * (float) (i + 1) / (float) num;
+        }
+    slot.delay = delay;
 
     for (int c = 0; c < numCh; ++c)
     {
-        const float* rb  = readBuffer_.getReadPointer(std::min(c, 1));
-        float*       dst = slotBuffer_.getWritePointer(c);
-        lagrangeRead(rb, dst, num, (float) (1.0 - frac));
-
         auto& ch = slot.chain[(size_t) c];
         ch.setDelaySamples(0.0);
         ch.setPolarityInverted(polarity);
         ch.setAmount(amount);
         ch.setBypass(bypass);
-        ch.process(dst, num);
+        if (! slot.started)
+            ch.reset();     // start in the final state instead of fading into it
+        ch.process(slotBuffer_.getWritePointer(c), num);
         out.addFrom(c, startInBuffer, slotBuffer_, c, 0, num);
     }
+    slot.started = true;
+}
+
+bool AlignProPlaybackRenderer::readSlot(Slot& slot, double delay, juce::int64 start, int num, int numCh,
+                                        juce::AudioBuffer<float>& dst) noexcept
+{
+    // Output sample i is the source at (start - regionStart + i - delay) * ratio + regionOffset. A
+    // negative delay simply reads later source samples: advancing a track needs no latency. Files
+    // recorded at another rate than the project are resampled here.
+    const auto regionStart = slot.region->getSampleRange(sampleRate_, juce::ARAPlaybackRegion::IncludeHeadAndTail::no).getStart();
+    const double first = (double) slot.region->getStartInAudioModificationSamples()
+                       + ((double) (start - regionStart) - delay) * slot.ratio;
+    const auto base = (juce::int64) std::floor(first);
+    const int need = std::min(readBuffer_.getNumSamples(), (int) std::ceil(num * slot.ratio) + Sinc::kTaps + 2);
+    if (! slot.reader->read(&readBuffer_, 0, need, base - Sinc::kBefore, true, true))
+        return false;
+
+    const auto& sinc = slot.lowpass != nullptr ? *slot.lowpass : Sinc::fullBand();
+    const bool sameRate = std::abs(slot.ratio - 1.0) < 1.0e-9;
+    float coeffs[Sinc::kTaps];
+    if (sameRate)
+        sinc.coefficients(first - (double) base, coeffs);
+    for (int c = 0; c < numCh; ++c)
+    {
+        const float* x = readBuffer_.getReadPointer(std::min(c, 1)) + Sinc::kBefore;
+        float* out = dst.getWritePointer(c);
+        for (int i = 0; i < num; ++i)
+        {
+            if (sameRate)
+            {
+                float acc = 0.0f;
+                for (int k = 0; k < Sinc::kTaps; ++k)
+                    acc += x[i + k - Sinc::kBefore] * coeffs[k];
+                out[i] = acc;
+                continue;
+            }
+            const double p = first - (double) base + i * slot.ratio;
+            const int ip = (int) p;
+            out[i] = sinc.read(x + ip, p - ip);
+        }
+    }
+    return true;
+}
+
+void AlignProPlaybackRenderer::setLiveSections(const alignpro::AllpassSection* sections, int count) noexcept
+{
+    numLiveSections_ = std::clamp(count, 0, TrackProcessor::kMaxSections);
+    std::copy_n(sections, numLiveSections_, liveSections_.begin());
+    ++liveSectionsVersion_;
 }
 
 } // namespace alignpro_plugin

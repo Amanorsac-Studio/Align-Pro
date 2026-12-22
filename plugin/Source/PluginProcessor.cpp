@@ -60,7 +60,7 @@ AlignProProcessor::AlignProProcessor()
     for (auto& s : slots_)
         s = paramsToTree();
 
-    instanceId_ = SessionBus::get().registerInstance([this](std::vector<float>& out) { snapshotCapture(out); }, sampleRate_);
+    instanceId_ = SessionBus::get().registerInstance(this, sampleRate_);
     trackName_  = juce::String(SessionBus::get().instanceName(instanceId_));   // "Track N" until a host/user name arrives
     SessionBus::get().addListener(this);
 }
@@ -112,6 +112,8 @@ void AlignProProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             std::fill(capture_.begin(), capture_.end(), 0.0f);
         captureWritePos_.store(0);
         captureFilled_.store(false);
+        captureTimed_.store(false);
+        capturePeak_.store(0.0f);
     }
 
     lookaheadSamples_ = (int) std::lround(pLookaheadMs_->load() * 0.001 * sampleRate);
@@ -124,6 +126,20 @@ void AlignProProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 #endif
     SessionBus::get().setInstanceSampleRate(instanceId_, sampleRate);
     appliedVersion_ = -1;   // force re-application of the result at the new rate
+    if (hasLegacyDelay_)
+    {
+        hasLegacyDelay_ = false;   // 1.0.x projects stored samples only: convert at the real rate
+        SessionBus::TrackRecord r;
+        r.valid = true;
+        r.alignment.delayMs = legacyDelaySamples_ * 1000.0 / sampleRate;
+        r.alignment.polarityInverted = resultPolarity_.load();
+        {
+            const juce::SpinLock::ScopedLockType lock(sectionLock_);
+            r.sections.assign(sections_.begin(), sections_.begin() + numSections_);
+        }
+        SessionBus::get().restoreTrack(instanceId_, r, sampleRate);
+        applyResult(true, r.alignment.delayMs, r.alignment.polarityInverted, r.sections);
+    }
     prepared_.store(true, std::memory_order_release);
 }
 
@@ -178,7 +194,19 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
             p.delayOverrideSamples = (double) pDelayOverrideMs_->load() * 0.001 * sampleRate_;
             p.polarityInvert       = pPolarityInvert_->load() > 0.5f;
             p.amount               = pSpectralEnabled_->load() > 0.5f ? pAmount_->load() * 0.01f : 0.0f;
+            p.hasResult          = hasResult_.load(std::memory_order_relaxed);
+            p.resultDelaySamples = resultDelayMs_.load(std::memory_order_relaxed) * 0.001 * sampleRate_;
+            p.resultPolarity     = resultPolarity_.load(std::memory_order_relaxed);
             renderer->setLiveParams(p);
+            if (const int version = resultVersion_.load(std::memory_order_acquire); version != appliedVersion_)
+            {
+                juce::SpinLock::ScopedTryLockType tryLock(sectionLock_);
+                if (tryLock.isLocked())
+                {
+                    renderer->setLiveSections(sections_.data(), numSections_);
+                    appliedVersion_ = version;
+                }
+            }
         }
         processBlockForARA(buffer, isRealtime(), getPlayHead());
         return;
@@ -186,7 +214,24 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
 #endif
 
     // ---- capture (mono mix) into the ring, lock-free ----------------------------------------
+    // Only while the transport runs: hosts keep calling us after stop, and ten seconds of silence
+    // would otherwise replace the performance before the user reaches ALIGN ALL.
+    bool capture = true, timed = false;
+    juce::int64 songPos = 0;
+    if (auto* transport = getPlayHead())
+        if (const auto pos = transport->getPosition())
+        {
+            capture = pos->getIsPlaying() || pos->getIsRecording();
+            if (const auto t = pos->getTimeInSamples())
+            {
+                songPos = *t;
+                timed   = true;
+            }
+        }
+    if (capture)
     {
+        captureSeq_.fetch_add(1, std::memory_order_acq_rel);
+        float peak = capturePeak_.load(std::memory_order_relaxed);
         const int size = (int) capture_.size();
         int pos = captureWritePos_.load(std::memory_order_relaxed);
         const float scale = 1.0f / (float) std::max(1, numCh);
@@ -196,6 +241,7 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
             for (int c = 0; c < numCh; ++c)
                 mix += buffer.getReadPointer(c)[i];
             capture_[(size_t) pos] = mix * scale;
+            peak = std::max(peak, std::abs(mix * scale));
             if (++pos >= size)
             {
                 pos = 0;
@@ -203,6 +249,10 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
             }
         }
         captureWritePos_.store(pos, std::memory_order_release);
+        capturePeak_.store(peak, std::memory_order_relaxed);
+        captureEnd_.store(songPos + n, std::memory_order_relaxed);
+        captureTimed_.store(timed, std::memory_order_relaxed);
+        captureSeq_.fetch_add(1, std::memory_order_release);
     }
 
     // ---- parameters -> render settings --------------------------------------------------------
@@ -220,7 +270,7 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
     float amount = 0.0f;
     if (! bypass)
     {
-        delay += resultDelaySamples_.load(std::memory_order_relaxed)
+        delay += resultDelayMs_.load(std::memory_order_relaxed) * 0.001 * sampleRate_
                + (double) pDelayOverrideMs_->load() * 0.001 * sampleRate_;
         polarity = resultPolarity_.load(std::memory_order_relaxed) != (pPolarityInvert_->load() > 0.5f);
         amount = pSpectralEnabled_->load() > 0.5f ? pAmount_->load() * 0.01f : 0.0f;
@@ -257,53 +307,14 @@ void AlignProProcessor::render(juce::AudioBuffer<float>& buffer, bool forceBypas
 }
 
 #if JucePlugin_Enable_ARA
-bool AlignProProcessor::snapshotARASource(std::vector<float>& out) const
-{
-    // Message thread (SessionBus::requestAlignAll runs the snapshot on the caller's thread).
-    // A private reader is created here so the RT reader in the renderer is never touched.
-    auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>();
-    if (renderer == nullptr)
-        return false;
-    auto* source = renderer->primaryAudioSource();
-    if (source == nullptr || ! source->isSampleAccessEnabled())
-        return false;
-
-    juce::ARAAudioSourceReader reader(source);
-    const juce::int64 start  = renderer->primaryRegionStartInSource();
-    const juce::int64 maxLen = (juce::int64) std::llround(SessionBus::kMaxCaptureSeconds * source->getSampleRate());
-    const juce::int64 length = std::min<juce::int64>(maxLen, std::max<juce::int64>(0, source->getSampleCount() - start));
-    if (length <= 0)
-        return false;
-
-    const int numCh = std::max(1, (int) source->getChannelCount());
-    juce::AudioBuffer<float> block(numCh, 65536);
-    out.assign((size_t) length, 0.0f);
-    const float scale = 1.0f / (float) numCh;
-    for (juce::int64 pos = 0; pos < length;)
-    {
-        const int chunk = (int) std::min<juce::int64>(block.getNumSamples(), length - pos);
-        if (! reader.read(block.getArrayOfWritePointers(), numCh, start + pos, chunk))
-            return false;
-        for (int c = 0; c < numCh; ++c)
-        {
-            const float* src = block.getReadPointer(c);
-            float* dst = out.data() + pos;
-            for (int i = 0; i < chunk; ++i)
-                dst[i] += src[i] * scale;
-        }
-        pos += chunk;
-    }
-    return true;
-}
-
 void AlignProProcessor::pushResultToARA(const alignpro::TrackAnalysis& t)
 {
     auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>();
     if (renderer == nullptr)
         return;
     AlignmentState s;
-    s.valid            = true;
-    s.delaySamples     = t.alignment.delaySamples;
+    s.valid            = t.trackId >= 0;
+    s.delaySamples     = t.alignment.delayMs * 0.001 * sampleRate_;
     s.polarityInverted = t.alignment.polarityInverted;
     s.numSections      = std::min((int) t.correction.sections.size(), TrackProcessor::kMaxSections);
     for (int i = 0; i < s.numSections; ++i)
@@ -313,6 +324,8 @@ void AlignProProcessor::pushResultToARA(const alignpro::TrackAnalysis& t)
     // its audio sources (that is what gets archived with the ARA document).
     for (auto* source : renderer->audioSources())
     {
+        if (source->getAlignment() == s)
+            continue;   // unchanged: do not make the host re-render or mark the project dirty
         source->setAlignment(s);
         for (auto* mod : source->getAudioModifications())
             for (auto* region : mod->getPlaybackRegions())
@@ -321,37 +334,89 @@ void AlignProProcessor::pushResultToARA(const alignpro::TrackAnalysis& t)
 }
 #endif
 
-void AlignProProcessor::snapshotCapture(std::vector<float>& out) const
+SessionBus::CaptureStatus AlignProProcessor::captureStatus() const
 {
+    SessionBus::CaptureStatus s;
+    juce::Range<juce::int64> range;
+    if (offlineRange(range))
+    {
+        s.ara = true;
+        s.seconds = (float) ((double) range.getLength() / sampleRate_);
+        s.hasSignal = ! range.isEmpty();
+        return s;
+    }
+    s.seconds   = captureFilled_.load() ? (float) kCaptureSeconds : (float) (captureWritePos_.load() / sampleRate_);
+    s.hasSignal = capturePeak_.load() > 1.0e-4f;
+    return s;
+}
+
+bool AlignProProcessor::offlineRange(juce::Range<juce::int64>& out) const
+{
+    out = {};
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
     {
-        if (! snapshotARASource(out))
-            out.clear();
-        return;
+        if (auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>())
+            out = renderer->timelineRange(sampleRate_);
+        return true;
     }
 #endif
-    // Called off the audio thread by the SessionBus. Copies oldest -> newest. The audio thread
-    // keeps writing meanwhile (a few samples at the seam may be torn: irrelevant for analysis);
-    // captureLock_ only excludes prepareToPlay() reallocating the ring under us.
+    return false;
+}
+
+void AlignProProcessor::probeOffline(juce::int64 from, juce::int64 step, int count, std::vector<float>& rms) const
+{
+    juce::ignoreUnused(from, step, count, rms);
+#if JucePlugin_Enable_ARA
+    if (auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>())
+        renderer->probeTimeline(sampleRate_, from, step, count, rms);
+#endif
+}
+
+bool AlignProProcessor::readOffline(juce::int64 from, juce::int64 length, std::vector<float>& out) const
+{
+    juce::ignoreUnused(from, length, out);
+#if JucePlugin_Enable_ARA
+    if (auto* renderer = getPlaybackRenderer<AlignProPlaybackRenderer>())
+        return renderer->readTimeline(sampleRate_, from, length, out);
+#endif
+    return false;
+}
+
+void AlignProProcessor::snapshotLive(SessionBus::Capture& out) const
+{
+    // Called off the audio thread by the SessionBus. Copies oldest -> newest while the audio
+    // thread keeps writing; captureLock_ only excludes prepareToPlay() reallocating the ring.
     const juce::SpinLock::ScopedLockType lock(captureLock_);
     const int size = (int) capture_.size();
+    out = {};
     if (size == 0)
-    {
-        out.clear();
         return;
-    }
-    const int pos = juce::jlimit(0, size, captureWritePos_.load(std::memory_order_acquire));
-    if (captureFilled_.load())
+    int  pos = 0;
+    bool filled = false;
+    juce::int64 end = 0;
+    for (int attempt = 0; attempt < 1000; ++attempt)
     {
-        out.resize((size_t) size);
-        std::copy(capture_.begin() + pos, capture_.end(), out.begin());
-        std::copy(capture_.begin(), capture_.begin() + pos, out.begin() + (size - pos));
+        const auto seq = captureSeq_.load(std::memory_order_acquire);
+        pos       = juce::jlimit(0, size - 1, captureWritePos_.load(std::memory_order_acquire));
+        filled    = captureFilled_.load();
+        end       = captureEnd_.load();
+        out.timed = captureTimed_.load();
+        if ((seq & 1u) == 0 && captureSeq_.load(std::memory_order_acquire) == seq)
+            break;
+        juce::Thread::yield();
+    }
+    if (filled)
+    {
+        // The oldest quarter second may be overwritten while we copy: leave it out.
+        const int skip = std::min(size / 4, (int) (0.25 * sampleRate_));
+        out.samples.resize((size_t) (size - skip));
+        for (int i = 0; i < size - skip; ++i)
+            out.samples[(size_t) i] = capture_[(size_t) ((pos + skip + i) % size)];
     }
     else
-    {
-        out.assign(capture_.begin(), capture_.begin() + pos);
-    }
+        out.samples.assign(capture_.begin(), capture_.begin() + pos);
+    out.start = end - (juce::int64) out.samples.size();
 }
 
 // ---- parameters / session ---------------------------------------------------------------------
@@ -386,7 +451,14 @@ alignpro::EngineSettings AlignProProcessor::engineSettings() const
     alignpro::EngineSettings s;
     s.time.sampleRate  = sampleRate_;
     s.time.maxDelayMs  = (double) pLookaheadMs_->load();
+    if (isARAActive())   // no latency to pay for in ARA: always look far enough for a room mic
+        s.time.maxDelayMs = std::max(s.time.maxDelayMs, 40.0);
     s.phase.sampleRate = sampleRate_;
+    // Analysis blocks keep their length in time at high rates and always hold the search window.
+    while (s.time.fftSize < 131072
+           && ((double) s.time.fftSize < 0.16 * sampleRate_ || (double) s.time.fftSize < 0.004 * s.time.maxDelayMs * sampleRate_))
+        s.time.fftSize *= 2;
+    s.correctionAmount = pAmount_->load() * 0.01f;
     s.grouping.correlationThreshold = pGroupSensitivity_->load();
     s.enableSpectralCorrection = pSpectralEnabled_->load() > 0.5f;
     return s;
@@ -394,30 +466,63 @@ alignpro::EngineSettings AlignProProcessor::engineSettings() const
 
 void AlignProProcessor::alignAll()
 {
+    // Every instance needs the lookahead the search used, or it could not realise its result.
+    setSessionParameter(ParamIDs::lookaheadMs, pLookaheadMs_->load());
     SessionBus::get().requestAlignAll(engineSettings());
+}
+
+void AlignProProcessor::setSessionParameter(const char* parameterID, float value)
+{
+    SessionBus::get().broadcastParameter(parameterID, value);
+}
+
+void AlignProProcessor::sessionParameterRequested(const juce::String& parameterID, float value)
+{
+    auto* p = apvts_.getParameter(parameterID);
+    if (p == nullptr)
+        return;
+    const float v = p->convertTo0to1(value);
+    if (std::abs(p->getValue() - v) < 1.0e-6f)
+        return;
+    p->beginChangeGesture();
+    p->setValueNotifyingHost(v);
+    p->endChangeGesture();
 }
 
 void AlignProProcessor::sessionAnalysisChanged() { pullOwnResult(); }
 
-void AlignProProcessor::pullOwnResult()
+void AlignProProcessor::applyResult(bool valid, double delayMs, bool polarity,
+                                    const std::vector<alignpro::AllpassSection>& sections)
 {
-    alignpro::TrackAnalysis t;
-    if (! SessionBus::get().getTrackAnalysis(instanceId_, t))
-        return;
     // Stage into a local POD array first so the lock the audio thread try-locks is held for a
     // plain fixed-size copy only.
     std::array<alignpro::AllpassSection, TrackProcessor::kMaxSections> staged {};
-    const int count = std::min((int) t.correction.sections.size(), TrackProcessor::kMaxSections);
-    for (int i = 0; i < count; ++i)
-        staged[(size_t) i] = t.correction.sections[(size_t) i];
+    const int count = std::min((int) sections.size(), TrackProcessor::kMaxSections);
+    std::copy_n(sections.begin(), count, staged.begin());
     {
         const juce::SpinLock::ScopedLockType lock(sectionLock_);
         sections_    = staged;
         numSections_ = count;
     }
-    resultDelaySamples_.store(t.alignment.delaySamples);
-    resultPolarity_.store(t.alignment.polarityInverted);
+    resultDelayMs_.store(delayMs);
+    resultPolarity_.store(polarity);
+    hasResult_.store(valid);
     resultVersion_.fetch_add(1, std::memory_order_release);
+}
+
+void AlignProProcessor::pullOwnResult()
+{
+    if (hasLegacyDelay_)
+        return;   // not in the session yet (prepareToPlay adds it)
+    alignpro::TrackAnalysis t;
+    const bool valid = SessionBus::get().getTrackAnalysis(instanceId_, t);
+    if (! valid)
+    {
+        if (! hasResult_.load())
+            return;      // never had a result: nothing to take back
+        t = {};          // session was reset: play the track as recorded again
+    }
+    applyResult(valid, t.alignment.delayMs, t.alignment.polarityInverted, t.correction.sections);
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
         pushResultToARA(t);
@@ -499,6 +604,13 @@ juce::ValueTree AlignProProcessor::paramsToTree() const
     return t;
 }
 
+bool AlignProProcessor::isPresetParameter(const juce::String& id)
+{
+    // Bypass, Before / After and the per-track offsets belong to a mix, not to a preset.
+    return id == ParamIDs::amount || id == ParamIDs::spectralEnabled || id == ParamIDs::lookaheadMs
+        || id == ParamIDs::groupSensitivity;
+}
+
 void AlignProProcessor::treeToParams(const juce::ValueTree& t)
 {
     if (! t.isValid())
@@ -542,7 +654,7 @@ void AlignProProcessor::resetToDefaults()
 {
     for (auto* p : getParameters())
         if (auto* wid = dynamic_cast<juce::RangedAudioParameter*>(p))
-            wid->setValueNotifyingHost(wid->getDefaultValue());
+            setSessionParameter(wid->paramID.toRawUTF8(), wid->convertFrom0to1(wid->getDefaultValue()));
     presetName_ = factoryPresets().front().name;
 }
 
@@ -570,10 +682,8 @@ void AlignProProcessor::loadFactoryPreset(int index)
     if (index < 0 || index >= (int) presets.size())
         return;
     const auto& fp = presets[(size_t) index];
-    if (auto* p = apvts_.getParameter(ParamIDs::amount))
-        p->setValueNotifyingHost(p->convertTo0to1(fp.amountPct));
-    if (auto* p = apvts_.getParameter(ParamIDs::spectralEnabled))
-        p->setValueNotifyingHost(fp.spectral ? 1.0f : 0.0f);
+    setSessionParameter(ParamIDs::amount, fp.amountPct);
+    setSessionParameter(ParamIDs::spectralEnabled, fp.spectral ? 1.0f : 0.0f);
     presetName_ = fp.name;
 }
 
@@ -593,6 +703,9 @@ bool AlignProProcessor::savePreset(const juce::String& name)
     auto dir = presetDirectory();
     dir.createDirectory();
     auto tree = paramsToTree();
+    for (int i = tree.getNumProperties(); --i >= 0;)
+        if (const auto id = tree.getPropertyName(i); ! isPresetParameter(id.toString()))
+            tree.removeProperty(id, nullptr);
     tree.setProperty("name", name, nullptr);
     std::unique_ptr<juce::XmlElement> xml(tree.createXml());
     if (xml == nullptr)
@@ -609,7 +722,15 @@ bool AlignProProcessor::loadPreset(const juce::String& name)
     std::unique_ptr<juce::XmlElement> xml(juce::XmlDocument::parse(file));
     if (xml == nullptr)
         return false;
-    treeToParams(juce::ValueTree::fromXml(*xml));
+    const auto tree = juce::ValueTree::fromXml(*xml);
+    for (int i = 0; i < tree.getNumProperties(); ++i)
+        if (const auto id = tree.getPropertyName(i).toString(); isPresetParameter(id))
+            if (auto* p = apvts_.getParameter(id))
+            {
+                const auto v = (float) (double) tree.getProperty(id);
+                if (std::isfinite(v))
+                    setSessionParameter(id.toRawUTF8(), p->convertFrom0to1(p->convertTo0to1(v)));
+            }
     presetName_ = name;
     return true;
 }
@@ -622,27 +743,30 @@ void AlignProProcessor::getStateInformation(juce::MemoryBlock& destData)
     state.setProperty("userNamed", userNamed_, nullptr);
     state.addChild(apvts_.copyState(), -1, nullptr);
 
-    juce::ValueTree align(kAlignType);
-    align.setProperty("delaySamples", resultDelaySamples_.load(), nullptr);
-    align.setProperty("polarity", resultPolarity_.load(), nullptr);
-    std::array<alignpro::AllpassSection, TrackProcessor::kMaxSections> staged {};
-    int count = 0;
+    if (const auto r = SessionBus::get().describeTrack(instanceId_); r.valid)
     {
-        const juce::SpinLock::ScopedLockType lock(sectionLock_);   // short: POD copy only
-        staged = sections_;
-        count  = numSections_;
+        juce::ValueTree align(kAlignType);
+        align.setProperty("delayMs", r.alignment.delayMs, nullptr);
+        align.setProperty("delaySamples", r.alignment.delayMs * 0.001 * sampleRate_, nullptr);   // read by 1.0.x
+        align.setProperty("polarity", r.alignment.polarityInverted, nullptr);
+        align.setProperty("score", r.alignment.correlationScore, nullptr);
+        align.setProperty("before", r.alignment.correlationBefore, nullptr);
+        align.setProperty("after", r.alignment.correlationAfter, nullptr);
+        align.setProperty("groupUid", juce::String(r.groupUid), nullptr);
+        align.setProperty("groupName", juce::String(r.groupName), nullptr);
+        align.setProperty("isReference", r.isReference, nullptr);
+        align.setProperty("manualReference", r.manualReference, nullptr);
+        for (const auto& s : r.sections)
+        {
+            juce::ValueTree sec(kSectionType);
+            sec.setProperty("f", s.frequencyHz, nullptr);
+            sec.setProperty("q", s.q, nullptr);
+            sec.setProperty("order", s.order, nullptr);
+            sec.setProperty("rot", s.rotationRad, nullptr);
+            align.addChild(sec, -1, nullptr);
+        }
+        state.addChild(align, -1, nullptr);
     }
-    for (int i = 0; i < count; ++i)
-    {
-        const auto& s = staged[(size_t) i];
-        juce::ValueTree sec(kSectionType);
-        sec.setProperty("f", s.frequencyHz, nullptr);
-        sec.setProperty("q", s.q, nullptr);
-        sec.setProperty("order", s.order, nullptr);
-        sec.setProperty("rot", s.rotationRad, nullptr);
-        align.addChild(sec, -1, nullptr);
-    }
-    state.addChild(align, -1, nullptr);
 
     storeParamsToSlot(currentSlot_);
     juce::ValueTree slots(kSlotsType);
@@ -682,30 +806,52 @@ void AlignProProcessor::setStateInformation(const void* data, int sizeInBytes)
     if (auto params = state.getChildWithName(kParamsType); params.isValid())
         apvts_.replaceState(params);
 
-    if (auto align = state.getChildWithName(kAlignType); align.isValid())
     {
-        // ValueTree property reads allocate: parse into a local array, then a short locked copy.
-        std::array<alignpro::AllpassSection, TrackProcessor::kMaxSections> staged {};
-        int count = 0;
+        const auto align = state.getChildWithName(kAlignType);
+        // Values come from a file: never let a damaged one reach the audio thread.
+        auto number = [](const juce::ValueTree& t, const char* id, double fallback, double lo, double hi)
+        {
+            const double v = (double) t.getProperty(id, fallback);
+            return std::isfinite(v) ? juce::jlimit(lo, hi, v) : fallback;
+        };
+        SessionBus::TrackRecord r;
+        r.valid = align.isValid();
         for (const auto& sec : align)
         {
-            if (count >= TrackProcessor::kMaxSections)
+            if ((int) r.sections.size() >= TrackProcessor::kMaxSections)
                 break;
             alignpro::AllpassSection s;
-            s.frequencyHz = (float) (double) sec.getProperty("f", 1000.0);
-            s.q           = (float) (double) sec.getProperty("q", 0.707);
-            s.order       = (int) sec.getProperty("order", 2);
-            s.rotationRad = (float) (double) sec.getProperty("rot", 0.0);
-            staged[(size_t) count++] = s;
+            s.frequencyHz = (float) number(sec, "f", 1000.0, 10.0, 96000.0);
+            s.q           = (float) number(sec, "q", 0.707, 0.1, 10.0);
+            s.order       = juce::jlimit(1, 2, (int) sec.getProperty("order", 2));
+            s.rotationRad = (float) number(sec, "rot", 0.0, -7.0, 7.0);
+            r.sections.push_back(s);
         }
+        r.alignment.delayMs           = number(align, "delayMs", 0.0, -1000.0, 1000.0);
+        r.alignment.polarityInverted  = (bool) align.getProperty("polarity", false);
+        r.alignment.correlationScore  = (float) number(align, "score", 0.0, 0.0, 1.0);
+        r.alignment.correlationBefore = (float) number(align, "before", 0.0, -1.0, 1.0);
+        r.alignment.correlationAfter  = (float) number(align, "after", 0.0, -1.0, 1.0);
+        r.groupUid        = align.getProperty("groupUid", "").toString().substring(0, 64).toStdString();
+        r.groupName       = align.getProperty("groupName", "").toString().substring(0, 64).toStdString();
+        r.isReference     = (bool) align.getProperty("isReference", false);
+        r.manualReference = (bool) align.getProperty("manualReference", false);
+
+        hasLegacyDelay_ = r.valid && ! align.hasProperty("delayMs");
+        if (hasLegacyDelay_)
         {
-            const juce::SpinLock::ScopedLockType lock(sectionLock_);
-            sections_    = staged;
-            numSections_ = count;
+            legacyDelaySamples_ = number(align, "delaySamples", 0.0, -200000.0, 200000.0);
+            hasLegacyDelay_ = std::abs(legacyDelaySamples_) > 0.0 || r.alignment.polarityInverted || ! r.sections.empty();
+            r.valid = hasLegacyDelay_;
         }
-        resultDelaySamples_.store((double) align.getProperty("delaySamples", 0.0));
-        resultPolarity_.store((bool) align.getProperty("polarity", false));
-        resultVersion_.fetch_add(1, std::memory_order_release);
+        if (hasLegacyDelay_ && prepared_.load())
+        {
+            r.alignment.delayMs = legacyDelaySamples_ * 1000.0 / sampleRate_;
+            hasLegacyDelay_ = false;
+        }
+        if (! hasLegacyDelay_)
+            SessionBus::get().restoreTrack(instanceId_, r, sampleRate_);
+        applyResult(r.valid, r.alignment.delayMs, r.alignment.polarityInverted, r.sections);
     }
 
     if (auto slots = state.getChildWithName(kSlotsType); slots.isValid())

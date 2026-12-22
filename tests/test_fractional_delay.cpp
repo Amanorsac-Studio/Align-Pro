@@ -119,4 +119,21 @@ TEST_CASE("delays are clamped to [0, maxDelay]") {
     CHECK(line.maxDelaySamples() == 50);
 }
 
+TEST_CASE("long fractional delays stay flat at high frequencies") {
+    // 15 kHz at a half-sample delay: the old Lagrange interpolator lost about 2.5 dB here.
+    const size_t n = 8192;
+    std::vector<float> in(n);
+    for (size_t i = 0; i < n; ++i) in[i] = (float)std::sin(2.0 * synth::kPi * 15000.0 * (double)i / kSr);
+    FractionalDelayLine line;
+    line.prepare(kSr, 2000, 512);
+    line.setDelaySamplesImmediate(960.5);
+    auto out = in;
+    line.process(out.data(), (int)n);
+    double maxErr = 0.0;
+    for (size_t i = 2000; i < n; ++i)
+        maxErr = std::max(maxErr, std::fabs((double)out[i] - std::sin(2.0 * synth::kPi * 15000.0 * ((double)i - 960.5) / kSr)));
+    std::printf("    max error at 15 kHz: %.3g\n", maxErr);
+    CHECK(maxErr < 0.01);
+}
+
 int main() { return alignpro::test::runAll(); }
